@@ -16,7 +16,8 @@ Timing rules (RTL must follow):
     if engines write the same flag in one cycle, the higher engine index wins.
   * Pin conflicts: the highest engine index that has ever driven a pin owns it.
   * Pin-write counts (OUT_COUNT, SET_COUNT) clamp to 20 (the pin count).
-  * CRC is pipelined: bits fed by an instruction are absorbed on the NEXT clock;
+  * CRC is pipelined: bits fed by an instruction are absorbed on the NEXT clock
+    (at most 8 per instruction: the first 8 wire bits);
     an instruction reading CRC sees the value before that clock's update.
   * WR_IMEM is ignored while the engine is enabled.
   * Host transactions: see Chip.cycle.
@@ -187,7 +188,7 @@ class Engine:
             wire = [(data >> (n - 1 - i)) & 1 for i in range(n)]
         self.osr_cnt = min(W, self.osr_cnt + n)
         if self.crc_on and not self.f("crc_snoop_in"):
-            self.crc_pend = wire
+            self.crc_pend = wire[:8]                 # CRC absorbs up to 8 bits per instruction
         return data
 
     def shift_in(self, v, n):
@@ -198,7 +199,7 @@ class Engine:
             self.isr = ((self.isr << n) | v) & MASK
         self.isr_cnt = min(W, self.isr_cnt + n)
         if self.crc_on and self.f("crc_snoop_in"):
-            self.crc_pend = [(v >> i) & 1 for i in range(n)]
+            self.crc_pend = [(v >> i) & 1 for i in range(min(n, 8))]
 
     # ---------- clocking ----------
     def clock(self):

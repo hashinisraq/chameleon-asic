@@ -43,7 +43,7 @@ protocol is a program, loaded over SPI, so the chip can learn protocols after it
 | Full chip through the SPI port (`test/`): debug burst, FIFO bursts, UART, fast SCK | 4 of 4 |
 | Deliberate SPI bug (prefetch before the RX pop) | caught |
 | Verilator `-Wall` lint, full chip | clean |
-| Synthesis estimate (Yosys, IHP cells) | 455,000 um2 cells + 3 SRAM macros, 2,446 flops |
+| Synthesis estimate (Yosys, IHP cells) | 371,000 um2 cells + 3 SRAM macros, 2,368 flops |
 
 ## How to run
 

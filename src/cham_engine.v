@@ -135,27 +135,23 @@ module cham_engine (
     end
   endfunction
 
-  // CRC stored LEFT-aligned (MSB at bit 31). All 32 bit-steps are computed and the
-  // result after `nb` steps is selected at the end.
+  // CRC stored LEFT-aligned (MSB at bit 31). Absorbs up to 8 bits per instruction
+  // (`nb` = min(n, 8)): the first 8 wire bits of an IN / OUT of more than 8 bits.
   function [31:0] crc_run;
     input [31:0] c_in;
-    input [31:0] strm;
-    input [5:0]  nb;            // 0..32
+    input [7:0]  strm;
+    input [3:0]  nb;            // 0..8
     input [31:0] poly_al;
     integer k;
-    reg [32*33-1:0] st;
     reg [31:0] c;
     reg top;
     begin
-      c  = c_in;
-      st = {(32*33){1'b0}};
-      st[31:0] = c;
-      for (k = 0; k < 32; k = k + 1) begin
+      c = c_in;
+      for (k = 0; k < 8; k = k + 1) begin
         top = c[31] ^ strm[k];
-        c   = {c[30:0], 1'b0} ^ ({32{top}} & poly_al);
-        st[32*(k+1) +: 32] = c;
+        if (k < nb) c = {c[30:0], 1'b0} ^ ({32{top}} & poly_al);
       end
-      crc_run = st[32*nb +: 32];
+      crc_run = c;
     end
   endfunction
 
@@ -232,8 +228,8 @@ module cham_engine (
   reg [4:0]  delay;
   reg        crc_on;
   reg        pend_v;
-  reg [31:0] pend_strm;
-  reg [5:0]  pend_nb;
+  reg [7:0]  pend_strm;
+  reg [3:0]  pend_nb;
   reg [24:0] acc;
   reg        lc_lvl, lc_last, lc_stuff, lc_half, lc_h1;
   reg [3:0]  lc_run;
@@ -281,8 +277,8 @@ module cham_engine (
   reg [31:0] n_x, n_y, n_osr, n_isr, n_crc;
   reg        n_crc_on, n_irq;
   reg        n_pend_v;
-  reg [31:0] n_pend_strm;
-  reg [5:0]  n_pend_nb;
+  reg [7:0]  n_pend_strm;
+  reg [3:0]  n_pend_nb;
   reg [19:0] n_out_val, n_out_own, n_oe_val, n_oe_own;
   reg        tx_pop, rx_push;
   reg [31:0] rx_push_data;
@@ -307,7 +303,7 @@ module cham_engine (
 
   always @* begin
     n_pc = pc; n_x = x; n_y = y; n_osr = osr; n_isr = isr; n_crc = crc_base;
-    n_pend_v = 1'b0; n_pend_strm = 32'h0; n_pend_nb = 6'd0;
+    n_pend_v = 1'b0; n_pend_strm = 8'h0; n_pend_nb = 4'd0;
     n_osr_cnt = osr_cnt; n_isr_cnt = isr_cnt; n_delay = delay;
     n_crc_on = crc_on; n_irq = irq;
     n_out_val = out_val; n_out_own = out_own; n_oe_val = oe_val; n_oe_own = oe_own;
@@ -606,7 +602,7 @@ module cham_engine (
           end
         end
         if (feed) begin
-          n_pend_v = 1'b1; n_pend_strm = strm; n_pend_nb = nb;
+          n_pend_v = 1'b1; n_pend_strm = strm[7:0]; n_pend_nb = (nb > 6'd8) ? 4'd8 : nb[3:0];
         end
         if (!exec_valid) n_delay = dly;
         if (take)               n_pc = jaddr;
@@ -636,7 +632,7 @@ module cham_engine (
       pc <= 9'd0; x <= 32'h0; y <= 32'h0;
       osr <= 32'h0; osr_cnt <= 6'd32; isr <= 32'h0; isr_cnt <= 6'd0;
       delay <= 5'd0; acc <= 25'd0; crc <= 32'h0; crc_on <= 1'b0; irq <= 1'b0;
-      pend_v <= 1'b0; pend_strm <= 32'h0; pend_nb <= 6'd0;
+      pend_v <= 1'b0; pend_strm <= 8'h0; pend_nb <= 4'd0;
       lc_lvl <= 1'b0; lc_last <= 1'b0; lc_stuff <= 1'b0; lc_half <= 1'b0;
       lc_h1 <= 1'b0; lc_run <= 4'd0;
       tx_rd <= 2'd0; tx_cnt <= 3'd0; rx_rd <= 2'd0; rx_cnt <= 3'd0;
@@ -660,7 +656,7 @@ module cham_engine (
   end
 
   // unused config bits (spare for future features)
-  wire _unused = &{1'b0, r0[31:24], r1[31:30], r2[31:22], r3[31:18], r6[31:7], r7[31:8]};
+  wire _unused = &{1'b0, r0[31:24], r1[31:30], r2[31:22], r3[31:18], r6[31:7], r7[31:8], strm[31:8]};
 
   // debug / lockstep observation port
   assign dbg = {31'h0, crc_val, rx_cnt, tx_cnt, crc_on, crc, delay, isr_cnt, osr_cnt,

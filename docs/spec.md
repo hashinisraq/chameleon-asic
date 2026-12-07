@@ -110,6 +110,8 @@ uo[7] MISO.
 
 ## 6. Timing rules
 
+CRC: absorbs at most 8 bits per IN / OUT (the first 8 wire bits of a wider shift).
+
 Unchanged from v1: 2-flop input synchronizer, divider tick when acc + 256 >= div, side-set
 at issue even when stalled, delay after completion, flags visible next cycle (higher engine
 wins), highest engine owns a contested pin, CRC update pipelined by one clock.
@@ -126,8 +128,12 @@ wins), highest engine owns a contested pin, CRC update pipelined by one clock.
   the macro power columns after OpenROAD.GeneratePDN.
 - SRAM clock-to-output from the liberty files: 6.4 ns slow corner, 3.8 ns typical. First
   sign-off target 50 MHz (CLOCK_PERIOD 20), then tighten towards 60 MHz.
-- Synthesis estimate (Yosys, IHP cells): about 455,000 um2 of standard cells, 2,446 flops,
-  plus the macros (about 239,000 um2).
+- Synthesis estimate (Yosys, IHP cells): about 371,000 um2 of standard cells, 2,368 flops,
+  plus the macros (about 239,000 um2). Placement density target 70 %.
+- First GDS run (60 % density) failed in global placement (GPL-0302: not enough free area).
+  Fix: the CRC unit absorbs at most 8 bits per instruction instead of 32 (its 32-step
+  network was 30 % of an engine; every program feeds 1-8 bits per instruction), which
+  cut the cell area by 18 %, and the density target went to 70 %.
 
 ## 8. Verification
 
