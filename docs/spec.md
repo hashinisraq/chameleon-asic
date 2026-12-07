@@ -155,8 +155,14 @@ wins), highest engine owns a contested pin, CRC update pipelined by one clock.
   first stripe), failing the IR drop connectivity check; and setup slack -5.6 ns at 60 MHz
   (the +8.4 ns of run 3 was not sign-off timing, and AREA synthesis is slower). Fix: macros
   at x = 14.60, 666.52, 1295.96 with the full stripe pairs over the arrays
-  (EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER true), SYNTH_STRATEGY DELAY 0, sign-off at 50 MHz
+  (EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER true), SYNTH_STRATEGY DELAY 0 (both reverted in
+  run 6, see below), sign-off at 50 MHz
   (CLOCK_PERIOD 20). 60 MHz needs a shorter critical path in the RTL (next step).
+- Run 5 (macros at n = 1, 59, 115, every-other stripe pairs, DELAY 0): power-grid
+  violations fell from 13,060 to 318 and the short into macro 0 was gone, but detailed
+  routing ended with 589 DRC errors (the 110 extra full-height Metal4 stripe pairs and the
+  larger DELAY netlist), leaving one signal net shorted to VPWR over macro 1. Fix: keep the
+  macro positions, back to EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER false and AREA 2.
 
 ## 8. Verification
 

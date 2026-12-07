@@ -24,8 +24,9 @@
   "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.05,
 
   "//": "RUN_LINTER, LINTER_INCLUDE_PDK_MODELS - Disabling the linter is not recommended!",
-  "//": "Synthesis for timing: area fits (42.6 % standard cells), the critical path is the limit.",
-  "SYNTH_STRATEGY": "DELAY 0",
+  "//": "Synthesis for area: routing space on Metal2-4 is the limit (run 5 with DELAY 0 and full",
+  "//": "stripe pairs did not route). 60 MHz comes from the RTL critical-path fix.",
+  "SYNTH_STRATEGY": "AREA 2",
 
   "RUN_LINTER": 1,
   "LINTER_INCLUDE_PDK_MODELS": 1,
@@ -68,7 +69,7 @@
     ".*u_imem.u_sram VPWR VGND VDDARRAY! VSS!"
   ],
   "PDN_CFG": "dir::pdn_cfg.tcl",
-  "EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER": true,
+  "EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER": false,
   "ROUTING_OBSTRUCTIONS": [
     ["Metal4", 14.6, 3.78, 431.24, 122.56],
     ["Metal4", 666.52, 3.78, 1083.16, 122.56],
