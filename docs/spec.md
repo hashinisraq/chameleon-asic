@@ -129,11 +129,15 @@ wins), highest engine owns a contested pin, CRC update pipelined by one clock.
 - SRAM clock-to-output from the liberty files: 6.4 ns slow corner, 3.8 ns typical. First
   sign-off target 50 MHz (CLOCK_PERIOD 20), then tighten towards 60 MHz.
 - Synthesis estimate (Yosys, IHP cells): about 371,000 um2 of standard cells, 2,368 flops,
-  plus the macros (about 239,000 um2). Placement density target 70 %.
+  plus the macros (about 239,000 um2). Placement density target 60 %.
 - First GDS run (60 % density) failed in global placement (GPL-0302: not enough free area).
   Fix: the CRC unit absorbs at most 8 bits per instruction instead of 32 (its 32-step
   network was 30 % of an engine; every program feeds 1-8 bits per instruction), which
   cut the cell area by 18 %, and the density target went to 70 %.
+- Second run placed but failed in detailed routing (DRT-0218 on 7 nets after a congested
+  global route). Fix: the SRAM power step lays only the required stripe pairs
+  (EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER false), freeing Metal4 tracks above the macros
+  (CMOS5L has only Metal1-4 and TopMetal1), and the density target is back to 60 %.
 
 ## 8. Verification
 
