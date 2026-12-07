@@ -119,16 +119,19 @@ wins), highest engine owns a contested pin, CRC update pipelined by one clock.
 ## 7. Physical design
 
 - 8x4 tiles (1724.16 x 710.64 um). The three 256x32 macros (416.64 x 118.78 um each) sit on
-  the bottom edge at x = 3.36, 655.28 and 1284.72 um, flipped (FS) so their pins face the
+  the bottom edge at x = 14.60, 666.52 and 1295.96 um, flipped (FS) so their pins face the
   logic.
 - The tile's power grid is one layer of vertical Metal4 stripes, the same layer as the
   macro power pins, so OpenROAD cannot connect the macros by itself. The
   `Project.ExtendPowerStripes` step (`librelane_plugin_sram_pdn.py`, `odb_stripes.py`, from
-  the Tiny Tapeout IHP CMOS5L SRAM example, based on Ken Pettit's design) lays stripes on
-  the macro power columns after OpenROAD.GeneratePDN.
-- SRAM clock-to-output from the liberty files: 6.4 ns slow corner, 3.8 ns typical. The first
-  placed-and-routed run reached +8.4 ns worst setup slack at 50 MHz, so the target is now
-  60 MHz (CLOCK_PERIOD 16.667).
+  the [Tiny Tapeout IHP CMOS5L SRAM example](https://github.com/TinyTapeout/ttihp-cmos5l-sram-example),
+  unchanged, based on Ken Pettit's design) lays stripes on the macro power columns after
+  OpenROAD.GeneratePDN. Sign-off checks for the macros: the step's log lists the stripes it
+  placed, LVS must match, and `irdrop.rpt` must report all VPWR / VGND shapes connected.
+- Macro inputs: A_DLY tied high, BIST ports tied off, as in the example. The address is the
+  next PC (combinational, needed for fetch without a bubble); the path is covered by STA.
+- SRAM clock-to-output from the liberty files: 6.4 ns slow corner, 3.8 ns typical. Sign-off
+  at 50 MHz (CLOCK_PERIOD 20) for now; 60 MHz is the target once the critical path is shorter.
 - Macros: 3 x 49,500 um2. Placement density target 60 %.
 - First GDS run (60 % density) failed in global placement (GPL-0302: not enough free area).
   Fix: the CRC unit absorbs at most 8 bits per instruction instead of 32 (its 32-step
@@ -147,6 +150,13 @@ wins), highest engine owns a contested pin, CRC update pipelined by one clock.
   Setup slack +8.4 ns at 50 MHz, hold clean. Fix: 256 x 32 macros (118.78 um tall instead
   of 191.34, frees about 90,000 um2), synthesis for area (SYNTH_STRATEGY AREA 2), hold
   margin 0.05 ns, and the clock target raised to 60 MHz since timing has room.
+- Run 4 (256 x 32): placement 42.6 % standard cells, routing complete with 0 DRC errors.
+  Two issues: a tile power stripe shorted to macro 0 (it started at x = 3.36, under the
+  first stripe), failing the IR drop connectivity check; and setup slack -5.6 ns at 60 MHz
+  (the +8.4 ns of run 3 was not sign-off timing, and AREA synthesis is slower). Fix: macros
+  at x = 14.60, 666.52, 1295.96 with the full stripe pairs over the arrays
+  (EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER true), SYNTH_STRATEGY DELAY 0, sign-off at 50 MHz
+  (CLOCK_PERIOD 20). 60 MHz needs a shorter critical path in the RTL (next step).
 
 ## 8. Verification
 

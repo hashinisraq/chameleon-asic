@@ -1,5 +1,4 @@
-# Source: https://github.com/kdp1965/ihp-um-janestreet-prism (Apache-2.0, (c) Ken Pettit),
-# as distributed with the Tiny Tapeout IHP CMOS5L SRAM example.
+# Source: https://github.com/kdp1965/ihp-um-janestreet-prism (Apache-2.0, (c) Ken Pettit)
 #
 # Extend the tile's vertical power stripes across every hard macro, and
 # power the IHP SRAM macro from stripes on its own tracks (both bit-cell
@@ -331,12 +330,8 @@ def extend(reader, layer, sram_layer, clearance_um, stack_pitch, pin_face_margin
                 for p in pgroups.pop(k, []):
                     odb.dbBox_destroy(p)
                     pins_dropped += 1
-                # The Tiny Tapeout pin check rejects a power port narrower than 2.1 um (e.g.
-                # pdngen's 0.52 um channel repair stripe next to a macro): keep the wire, export
-                # no pin. (Same fix as in github.com/AKLN0401/nuntius, Apache-2.0.)
-                if keep.xMax() - keep.xMin() >= int(2.1 * dbu):
-                    odb.dbBox_create(bpin, m, keep.xMin(), keep.yMin(), keep.xMax(), keep.yMax())
-                    pins_dropped -= 1
+                odb.dbBox_create(bpin, m, keep.xMin(), keep.yMin(), keep.xMax(), keep.yMax())
+                pins_dropped -= 1
         for k, ps in pgroups.items():           # pin boxes with no stripe under them
             for p in ps:
                 odb.dbBox_destroy(p)

@@ -17,15 +17,15 @@
 
   "//": "CLOCK_PERIOD - Increase this in case you are getting setup time violations.",
   "//": "The value is in nanoseconds, so 20ns == 50MHz.",
-  "CLOCK_PERIOD": 16.667,
+  "CLOCK_PERIOD": 20,
 
   "//": "Hold slack margin - Increase them in case you are getting hold violations.",
   "PL_RESIZER_HOLD_SLACK_MARGIN": 0.05,
   "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.05,
 
   "//": "RUN_LINTER, LINTER_INCLUDE_PDK_MODELS - Disabling the linter is not recommended!",
-  "//": "Synthesis for area: setup slack was +8.4 ns at 50 MHz, the limit is routing space.",
-  "SYNTH_STRATEGY": "AREA 2",
+  "//": "Synthesis for timing: area fits (42.6 % standard cells), the critical path is the limit.",
+  "SYNTH_STRATEGY": "DELAY 0",
 
   "RUN_LINTER": 1,
   "LINTER_INCLUDE_PDK_MODELS": 1,
@@ -36,7 +36,8 @@
 
   "//": "================ IHP SRAM macros (Chameleon) ================",
   "//": "One RM_IHPSG13_1P_256x32_c2_bm_bist (416.64 x 118.78 um) per engine, along the bottom",
-  "//": "edge, flipped (FS) so the pins face the logic. x = 3.36 + n * 11.24 um (stripe grid).",
+  "//": "edge, flipped (FS) so the pins face the logic. x = 3.36 + n * 11.24 um (stripe grid),",
+  "//": "n >= 1 so the first tile power stripe does not land on macro 0.",
   "//": "Power: Project.ExtendPowerStripes (librelane_plugin_sram_pdn.py, odb_stripes.py) runs",
   "//": "after OpenROAD.GeneratePDN and lays Metal4 stripes on the macro power columns; this",
   "//": "follows the Tiny Tapeout IHP CMOS5L SRAM example.",
@@ -49,9 +50,9 @@
   "MACROS": {
     "RM_IHPSG13_1P_256x32_c2_bm_bist": {
       "instances": {
-        "u_core.g_eng[0].u_eng.u_imem.u_sram": {"location": [3.36, 3.78], "orientation": "FS"},
-        "u_core.g_eng[1].u_eng.u_imem.u_sram": {"location": [655.28, 3.78], "orientation": "FS"},
-        "u_core.g_eng[2].u_eng.u_imem.u_sram": {"location": [1284.72, 3.78], "orientation": "FS"}
+        "u_core.g_eng[0].u_eng.u_imem.u_sram": {"location": [14.6, 3.78], "orientation": "FS"},
+        "u_core.g_eng[1].u_eng.u_imem.u_sram": {"location": [666.52, 3.78], "orientation": "FS"},
+        "u_core.g_eng[2].u_eng.u_imem.u_sram": {"location": [1295.96, 3.78], "orientation": "FS"}
       },
       "gds": ["pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_256x32_c2_bm_bist.gds"],
       "lef": ["pdk_dir::libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_1P_256x32_c2_bm_bist.lef"],
@@ -67,11 +68,11 @@
     ".*u_imem.u_sram VPWR VGND VDDARRAY! VSS!"
   ],
   "PDN_CFG": "dir::pdn_cfg.tcl",
-  "EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER": false,
+  "EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER": true,
   "ROUTING_OBSTRUCTIONS": [
-    ["Metal4", 3.36, 3.78, 420.0, 122.56],
-    ["Metal4", 655.28, 3.78, 1071.92, 122.56],
-    ["Metal4", 1284.72, 3.78, 1701.36, 122.56]
+    ["Metal4", 14.6, 3.78, 431.24, 122.56],
+    ["Metal4", 666.52, 3.78, 1083.16, 122.56],
+    ["Metal4", 1295.96, 3.78, 1712.6, 122.56]
   ],
   "ERROR_ON_PDN_VIOLATIONS": 0,
   "RUN_MAGIC_DRC": 0,

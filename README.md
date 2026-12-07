@@ -12,7 +12,7 @@ protocol is a program, loaded over SPI, so the chip can learn protocols after it
 - **3 engines** running different protocols at the same time, cycle-exact timing
 - **256 x 32-bit program memory per engine, 768 words in total** (IHP SRAM macros), fetched
   with no bubble
-- **60 MHz** target (setup slack +8.4 ns at 50 MHz in the first placed-and-routed run)
+- 50 MHz sign-off now, 60 MHz target
 - 32-bit instructions: 8 opcodes, 5-bit delay, up to 3 side-set pins, 16-bit immediates
 - SPI host port with bursts: a whole program, all registers or a FIFO stream in one frame
 - 32-bit datapath, CRC unit 1-32 bits (CRC-32 / Ethernet), line coder (NRZ, NRZI,
@@ -45,7 +45,7 @@ protocol is a program, loaded over SPI, so the chip can learn protocols after it
 | Full chip through the SPI port (`test/`): debug burst, FIFO bursts, UART, fast SCK | 4 of 4 |
 | Deliberate SPI bug (prefetch before the RX pop) | caught |
 | Verilator `-Wall` lint, full chip | clean |
-| LibreLane run 3 (512-word macros): setup slack | +8.4 ns at 50 MHz (worst corner), hold clean |
+| LibreLane run 4: placement and routing | 42.6 % standard-cell utilisation, routing 0 DRC errors |
 
 ## How to run
 
@@ -80,9 +80,9 @@ python3 model/asm.py programs/uart_tx.asm         # assemble a program
 ## Credits
 
 - IHP SG13G2 open PDK: SRAM macro and its behavioral model (Apache-2.0).
-- SRAM power step (`odb_stripes.py`, `librelane_plugin_sram_pdn.py`, `src/pdn_cfg.tcl`): Ken Pettit
-  (github.com/kdp1965/ihp-um-janestreet-prism) via the Tiny Tapeout IHP CMOS5L SRAM example,
-  Apache-2.0.
+- SRAM power step (`odb_stripes.py`, `librelane_plugin_sram_pdn.py`, `src/pdn_cfg.tcl`): unchanged
+  copies from the [Tiny Tapeout IHP CMOS5L SRAM example](https://github.com/TinyTapeout/ttihp-cmos5l-sram-example),
+  based on Ken Pettit's design, Apache-2.0.
 - Built with the [Tiny Tapeout](https://tinytapeout.com) IHP template and LibreLane flow.
 
 Author: Hashin Israq - Apache-2.0.
