@@ -1,56 +1,62 @@
 # Tiny Tapeout project information
 project:
-  title:        ""      # Project title
-  author:       ""      # Your name
-  discord:      ""      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
-  description:  ""      # One line description of what your project does
+  title:        "Chameleon: Programmable Protocol Engine"      # Project title
+  author:       "Hashin Israq"      # Your name
+  discord:      "hashinisraq"      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
+  description:  "3 programmable pin engines with SRAM program memory: protocols are programs loaded over SPI"      # One line description of what your project does
   language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
-  clock_hz:     0       # Clock frequency in Hz (or 0 if not applicable)
+  clock_hz:     50000000       # Clock frequency in Hz (or 0 if not applicable)
 
   # How many tiles your design occupies? A single tile is about 202x155 uM.
-  tiles: "1x1"          # Valid values: 1x1, 1x2, 2x2, 3x2, 4x2, 6x2, 8x2, 3x4, 4x4, 5x4, 6x4 or 8x4
+  tiles: "8x4"          # Valid values: 1x1, 1x2, 2x2, 3x2, 4x2, 6x2, 8x2, 3x4, 4x4, 5x4, 6x4 or 8x4
 
   # Your top module name must start with "tt_um_". Make it unique by including your github username:
-  top_module:  "tt_um_example"
+  top_module:  "tt_um_hashinisraq_chameleon"
 
   # List your project's source files here.
   # Source files must be in ./src and you must list each source file separately, one per line.
   # Don't forget to also update `PROJECT_SOURCES` in test/Makefile.
   source_files:
     - "project.v"
+    - "cham_host_spi.v"
+    - "cham_core.v"
+    - "cham_engine.v"
+    - "cham_imem.v"
+    - "cham_rdmux.v"
+    - "sram_bb.v"
 
 # The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.
 # This section is for the datasheet/website. Use descriptive names (e.g., RX, TX, MOSI, SCL, SEG_A, etc.).
 pinout:
   # Inputs
-  ui[0]: ""
-  ui[1]: ""
-  ui[2]: ""
-  ui[3]: ""
-  ui[4]: ""
-  ui[5]: ""
-  ui[6]: ""
-  ui[7]: ""
+  ui[0]: "HOST_SCK"
+  ui[1]: "HOST_CS_N"
+  ui[2]: "HOST_MOSI"
+  ui[3]: "P0 (engine pin 0, in)"
+  ui[4]: "P1 (engine pin 1, in)"
+  ui[5]: "P2 (engine pin 2, in)"
+  ui[6]: "P3 (engine pin 3, in)"
+  ui[7]: "P4 (engine pin 4, in)"
 
   # Outputs
-  uo[0]: ""
-  uo[1]: ""
-  uo[2]: ""
-  uo[3]: ""
-  uo[4]: ""
-  uo[5]: ""
-  uo[6]: ""
-  uo[7]: ""
+  uo[0]: "P5 (engine pin 5, out)"
+  uo[1]: "P6 (engine pin 6, out)"
+  uo[2]: "P7 (engine pin 7, out)"
+  uo[3]: "P8 (engine pin 8, out)"
+  uo[4]: "P9 (engine pin 9, out)"
+  uo[5]: "P10 (engine pin 10, out)"
+  uo[6]: "P11 (engine pin 11, out)"
+  uo[7]: "HOST_MISO"
 
   # Bidirectional pins
-  uio[0]: ""
-  uio[1]: ""
-  uio[2]: ""
-  uio[3]: ""
-  uio[4]: ""
-  uio[5]: ""
-  uio[6]: ""
-  uio[7]: ""
+  uio[0]: "P12 (engine pin 12, in/out)"
+  uio[1]: "P13 (engine pin 13, in/out)"
+  uio[2]: "P14 (engine pin 14, in/out)"
+  uio[3]: "P15 (engine pin 15, in/out)"
+  uio[4]: "P16 (engine pin 16, in/out)"
+  uio[5]: "P17 (engine pin 17, in/out)"
+  uio[6]: "P18 (engine pin 18, in/out)"
+  uio[7]: "P19 (engine pin 19, in/out)"
 
 # Do not change!
 yaml_version: 6

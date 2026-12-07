@@ -55,7 +55,8 @@ class Lockstep:
         if not self.clk_started:
             cocotb.start_soon(Clock(d.clk, 10, "ns").start())
             self.clk_started = True
-        for sig in (d.h_valid, d.h_cmd, d.h_eng, d.h_addr, d.h_data, d.pin_in_lo, d.uio_in):
+        for sig in (d.h_valid, d.h_cmd, d.h_eng, d.h_addr, d.h_data, d.pin_in_lo, d.uio_in,
+                    d.pk_cmd, d.pk_eng, d.pk_addr):
             sig.value = 0
         d.rst_n.value = 0
         for _ in range(3):

@@ -10,6 +10,7 @@ protocol is a program, loaded over SPI, so the chip can learn protocols after it
 - **3 engines** running different protocols at the same time, cycle-exact timing
 - **512 x 32-bit program memory per engine** (IHP SRAM macro), fetched with no bubble
 - 32-bit instructions: 8 opcodes, 5-bit delay, up to 3 side-set pins, 16-bit immediates
+- SPI host port with bursts: a whole program, all registers or a FIFO stream in one frame
 - 32-bit datapath, CRC unit 1-32 bits (CRC-32 / Ethernet), line coder (NRZ, NRZI,
   Manchester, bit stuffing), cross-engine flags, debug port
 - Second generation of [tt-protocol-emulator](https://github.com/hashinisraq/tt-protocol-emulator):
@@ -22,12 +23,12 @@ Specification: [docs/spec.md](docs/spec.md)
 | Phase | Content | State |
 |---|---|---|
 | 1 | engine + SRAM fetch, core, golden model, assembler, lockstep verification | done |
-| 2 | host SPI port, chip top, SRAM macros in the layout, first GDS | next |
+| 2 | SPI host port with bursts, chip top, SRAM macros in the layout, first GDS | done, GDS pending |
 | 3 | deep FIFOs and data buffers in SRAM, line coder and CRC extensions | |
 | 4 | protocol programs and tests (v1 set plus USB full speed, 10BASE-T) | |
 | 5 | formal, coverage, mutation, sigrok, playground, write-up | |
 
-## Verification (phase 1)
+## Verification
 
 | Check | Result |
 |---|---|
@@ -35,7 +36,10 @@ Specification: [docs/spec.md](docs/spec.md)
 | RTL (with the IHP SRAM model) vs golden model, compared every clock | 4 directed tests |
 | Random programs over all 512 words, random config, pins and host traffic | 20 seeds x 4,000 cycles (111,220 cycles), 0 mismatches |
 | Deliberate fetch bugs (wrong SRAM address, wrong write-through) | both caught |
-| Verilator `-Wall` lint | clean |
+| Full chip through the SPI port (`test/`): debug burst, FIFO bursts, UART, fast SCK | 4 of 4 |
+| Deliberate SPI bug (prefetch before the RX pop) | caught |
+| Verilator `-Wall` lint, full chip | clean |
+| Synthesis estimate (Yosys, IHP cells) | 455,000 um2 cells + 3 SRAM macros, 2,446 flops |
 
 ## How to run
 
@@ -44,6 +48,7 @@ Requires Python 3.9+, Icarus Verilog and cocotb (Linux or WSL).
 ```bash
 python3 model/test_model.py                       # model + assembler
 cd verif && make                                  # RTL vs model lockstep
+cd ../test && make                                # full chip through SPI (RTL)
 make TESTCASE=test_random_lockstep SEEDS=20 CYCLES=4000
 python3 model/asm.py programs/uart_tx.asm         # assemble a program
 ```
@@ -52,15 +57,20 @@ python3 model/asm.py programs/uart_tx.asm         # assemble a program
 
 | Path | Contents |
 |---|---|
-| `src/` | RTL: `cham_core.v`, `cham_engine.v`, `cham_imem.v` (SRAM macro wrapper) |
+| `src/` | RTL: `project.v` (top), `cham_host_spi.v`, `cham_core.v`, `cham_engine.v`, `cham_imem.v` (SRAM wrapper), `cham_rdmux.v`, `sram_bb.v`; `config.json`, `pdn_cfg.tcl` |
+| `test/` | Tiny Tapeout full-chip tests through SPI (RTL and gate level), IHP SRAM model |
+| `librelane_plugin_sram_pdn.py`, `odb_stripes.py` | LibreLane step that powers the SRAM macros |
 | `model/` | `asm.py` assembler, `sim.py` cycle-accurate golden model, self-tests |
 | `programs/` | protocol programs (assembly) |
 | `verif/` | lockstep testbench (cocotb); `sram_model/` IHP SRAM behavioral model (Apache-2.0, IHP PDK Authors) |
-| `docs/` | `spec.md` specification |
+| `docs/` | `spec.md` specification, `info.md` datasheet page |
 
 ## Credits
 
 - IHP SG13G2 open PDK: SRAM macro and its behavioral model (Apache-2.0).
+- SRAM power step (`odb_stripes.py`, `librelane_plugin_sram_pdn.py`, `src/pdn_cfg.tcl`): Ken Pettit
+  (github.com/kdp1965/ihp-um-janestreet-prism) via the Tiny Tapeout IHP CMOS5L SRAM example,
+  Apache-2.0.
 - Built with the [Tiny Tapeout](https://tinytapeout.com) IHP template and LibreLane flow.
 
 Author: Hashin Israq - Apache-2.0.

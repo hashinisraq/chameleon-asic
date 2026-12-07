@@ -6,8 +6,9 @@ cycle-exact pin timing. It is the second generation of
 [tt-protocol-emulator](https://github.com/hashinisraq/tt-protocol-emulator) (v1): same
 programming model, now with SRAM program memory, a 32-bit datapath and 32-bit instructions.
 
-Status of this draft: engine, core, model, assembler and lockstep verification are done
-(phase 1). Host port, chip top, deep FIFOs in SRAM and the physical design follow.
+Status of this draft: engine, core, model, assembler, lockstep verification (phase 1),
+SPI host port with bursts, chip top and SRAM macro placement (phase 2) are done. Deep FIFOs
+in SRAM and the protocol set follow.
 
 ## 1. What changes from v1
 
@@ -83,11 +84,29 @@ registered read) from the IHP open PDK.
   the current PC uses the macro's write-through so the output stays `imem[pc]`.
 - **Reset.** The SRAM has no reset; the host loads a program before enabling an engine.
 
-## 5. Host interface (core level)
+## 5. Host interface
 
-One transaction per clock: command, engine, 9-bit address, 32-bit data. Commands:
-WR_IMEM 1, WR_CFG 2, WR_TXF 3, RD_RXF 4, RD_STATUS 5, CTRL 6, EXEC 7, STEP 8, RD_DBG 9.
-The SPI framing of these transactions is defined with the host port (next phase).
+**Core level.** One transaction per clock: command, engine, 9-bit address, 32-bit data.
+Commands: WR_IMEM 1, WR_CFG 2, WR_TXF 3, RD_RXF 4, RD_STATUS 5, CTRL 6, EXEC 7, STEP 8,
+RD_DBG 9. RD_DBG addresses: 0 PC, 1 X, 2 Y, 3 OSR, 4 ISR, 5 CRC, 6 FLAGS,
+7 `{enabled[9], irq[8], rx_count[6:4], tx_count[2:0]}`.
+
+**SPI port** (`cham_host_spi.v`): mode 0, MSB first, pins ui[0] SCK, ui[1] CS_N, ui[2] MOSI,
+uo[7] MISO.
+
+- Frame: a 16-bit header `[15:12] CMD, [11:9] ENG, [8:0] ADDR`, then any number of 32-bit
+  data words while CS_N stays low (a **burst**). Each complete word is one transaction.
+- ADDR auto-increments after each word for WR_IMEM, WR_CFG and RD_DBG: a whole program, all
+  8 config registers or all 8 debug registers move in one burst.
+- MISO: the 16-bit status during the header (snapshot when CS_N falls: [2:0] TX FIFO
+  full, [6:4] RX FIFO not empty, [10:8] IRQ), then the read data of each word.
+- Reads are prefetched through a side-effect-free peek port when a word starts.
+  RD_RXF pops only when the word completes and only if the FIFO was not empty when it
+  started: a word cut short by CS_N pops nothing, and reading past the end returns 0
+  without losing data.
+- Timing: SCK period >= 8 clk (high and low >= 3 clk), CS_N low >= 4 clk before the first
+  SCK edge, high >= 4 clk between frames. At 50 MHz: SCK 6.25 MHz, one 32-bit word every
+  5.1 us in a burst (about 195,000 words/s).
 
 ## 6. Timing rules
 
@@ -95,7 +114,22 @@ Unchanged from v1: 2-flop input synchronizer, divider tick when acc + 256 >= div
 at issue even when stalled, delay after completion, flags visible next cycle (higher engine
 wins), highest engine owns a contested pin, CRC update pipelined by one clock.
 
-## 7. Verification (phase 1)
+## 7. Physical design
+
+- 8x4 tiles (1724.16 x 710.64 um). The three 512x32 macros (416.64 x 191.34 um each) sit on
+  the bottom edge at x = 3.36, 655.28 and 1284.72 um, flipped (FS) so their pins face the
+  logic.
+- The tile's power grid is one layer of vertical Metal4 stripes, the same layer as the
+  macro power pins, so OpenROAD cannot connect the macros by itself. The
+  `Project.ExtendPowerStripes` step (`librelane_plugin_sram_pdn.py`, `odb_stripes.py`, from
+  the Tiny Tapeout IHP CMOS5L SRAM example, based on Ken Pettit's design) lays stripes on
+  the macro power columns after OpenROAD.GeneratePDN.
+- SRAM clock-to-output from the liberty files: 6.4 ns slow corner, 3.8 ns typical. First
+  sign-off target 50 MHz (CLOCK_PERIOD 20), then tighten towards 60 MHz.
+- Synthesis estimate (Yosys, IHP cells): about 455,000 um2 of standard cells, 2,446 flops,
+  plus the macros (about 239,000 um2).
+
+## 8. Verification
 
 - Golden model `model/sim.py` (cycle accurate), assembler `model/asm.py`, self-tests.
 - Lockstep (`verif/`): the RTL with the IHP SRAM behavioral model against the model,
@@ -105,8 +139,11 @@ wins), highest engine owns a contested pin, CRC update pipelined by one clock.
   - Random programs over all 512 words, random config, pins and host traffic.
 - The tests were checked against deliberate fetch bugs (address = PC instead of next PC;
   write-through on every write): both are caught.
+- Full chip through the SPI port (`test/`, RTL and gate level): debug burst, FIFO bursts
+  with an aborted word and reads past the end, UART from a TX burst, SCK at clk/6. A
+  deliberate SPI bug (prefetch before the RX pop takes effect) is caught.
 
-## 8. Running v1 programs
+## 9. Running v1 programs
 
 All 44 v1 programs assemble without changes. Differences to know when porting host code:
 MSB-first data is left-aligned to bit 31 (not 15), a threshold of 0 means 32, and

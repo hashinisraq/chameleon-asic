@@ -31,6 +31,12 @@ module cham_core #(
     input  wire [8:0]    h_addr,
     input  wire [31:0]   h_data,
     output reg  [31:0]   h_rdata,
+    // peek port (SPI read prefetch, no side effects)
+    input  wire [3:0]    pk_cmd,
+    input  wire [3:0]    pk_eng,
+    input  wire [8:0]    pk_addr,
+    output wire [31:0]   pk_rdata,
+    output wire          pk_rx_nempty,
     output wire [15:0]   h_status,    // same layout as RD_STATUS
     // lockstep observation
     output wire [256*N-1:0] dbg_flat,
@@ -38,7 +44,7 @@ module cham_core #(
 );
 
   localparam WR_IMEM = 4'd1, WR_CFG = 4'd2, WR_TXF = 4'd3, RD_RXF = 4'd4,
-             RD_STATUS = 4'd5, CTRL = 4'd6, EXEC = 4'd7, STEP = 4'd8, RD_DBG = 4'd9;
+             CTRL = 4'd6, EXEC = 4'd7, STEP = 4'd8;
 
   // ---------------- per-engine wiring ----------------
   wire [20*N-1:0] e_out_val, e_out_own, e_oe_val, e_oe_own;
@@ -143,35 +149,29 @@ module cham_core #(
   assign h_status = status_w;
 
   // ---------------- host read data (pre-edge) ----------------
-  reg [255:0] dsel;
-  integer s;
-  always @* begin
-    h_rdata = 32'h0;
-    dsel    = 256'h0;
-    for (s = 0; s < N; s = s + 1)
-      if (h_eng == s[3:0]) dsel = dbg_flat[256*s +: 256];
-    if (h_valid) begin
-      case (h_cmd)
-        RD_RXF: if (sel_valid) h_rdata = e_rxf_rdata[32*h_eng[1:0] +: 32];
-        RD_STATUS: h_rdata = {16'h0, status_w};
-        RD_DBG: if (sel_valid) begin
-          case (h_addr[2:0])
-            3'd0: h_rdata = {23'h0, dsel[8:0]};       // PC
-            3'd1: h_rdata = dsel[40:9];               // X
-            3'd2: h_rdata = dsel[72:41];              // Y
-            3'd3: h_rdata = dsel[104:73];             // OSR
-            3'd4: h_rdata = dsel[136:105];            // ISR
-            3'd5: h_rdata = dsel[224:193];            // CRC (right-aligned value)
-            3'd6: h_rdata = {24'h0, flags_q};         // FLAGS
-            default: h_rdata = 32'h0;
-          endcase
-        end
-        default: ;
-      endcase
-    end
-  end
+  wire [31:0] rd_tx;
+  cham_rdmux #(.N(N)) u_rd_tx (
+    .valid (h_valid), .cmd (h_cmd), .eng (h_eng), .addr (h_addr[2:0]),
+    .dbg_flat (dbg_flat), .rxf_flat (e_rxf_rdata), .en (en), .irq (e_irq),
+    .status (status_w), .flags (flags_q), .rdata (rd_tx)
+  );
+  always @* h_rdata = rd_tx;
 
-  wire _unused = &{1'b0, pin_oe[11:0], pin_val[4:0], h_addr[8:3],
-                   dsel[255:225], dsel[192:137]};
+  // side-effect-free peek for the SPI port (no FIFO pop)
+  cham_rdmux #(.N(N)) u_rd_pk (
+    .valid (1'b1), .cmd (pk_cmd), .eng (pk_eng), .addr (pk_addr[2:0]),
+    .dbg_flat (dbg_flat), .rxf_flat (e_rxf_rdata), .en (en), .irq (e_irq),
+    .status (status_w), .flags (flags_q), .rdata (pk_rdata)
+  );
+  reg pk_ne;
+  integer q;
+  always @* begin
+    pk_ne = 1'b0;
+    for (q = 0; q < N; q = q + 1)
+      if (pk_eng == q[3:0]) pk_ne = e_rxf_nempty[q];
+  end
+  assign pk_rx_nempty = pk_ne;
+
+  wire _unused = &{1'b0, pin_oe[11:0], pin_val[4:0], h_addr[8:3], pk_addr[8:3]};
 
 endmodule

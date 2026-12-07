@@ -6,7 +6,7 @@ SIM ?= icarus
 FST ?= -fst # Use more efficient FST format
 TOPLEVEL_LANG ?= verilog
 SRC_DIR = $(PWD)/../src
-PROJECT_SOURCES = project.v
+PROJECT_SOURCES = project.v cham_host_spi.v cham_core.v cham_engine.v cham_imem.v cham_rdmux.v sram_bb.v
 
 ifneq ($(GATES),yes)
 
@@ -34,6 +34,13 @@ VERILOG_SOURCES += $(PDK_LIBS_REF)/$(PDK_CELL_PREFIX)_stdcell/verilog/$(PDK_CELL
 VERILOG_SOURCES += $(PWD)/gate_level_netlist.v
 
 endif
+
+# Behavioural model of the IHP SRAM macro (RTL and gate level simulation). SIM also skips
+# the macro's blackbox declaration in src/sram_bb.v.
+SRAM_MODEL = $(PWD)/sram_model/RM_IHPSG13_1P_512x32_c2_bm_bist.v \
+             $(PWD)/sram_model/RM_IHPSG13_1P_core_behavioral_bm_bist.v
+VERILOG_SOURCES += $(SRAM_MODEL)
+COMPILE_ARGS    += -DSIM -DFUNCTIONAL -g2012
 
 # Allow sharing configuration between design and testbench via `include`:
 COMPILE_ARGS 		+= -I$(SRC_DIR)

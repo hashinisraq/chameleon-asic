@@ -575,7 +575,8 @@ class Chip:
         elif cmd == STEP:
             e.pending = ("step", 0)
         elif cmd == RD_DBG:
-            return [e.pc, e.x, e.y, e.osr, e.isr, e.crc_value(), self.flags_q, 0][addr & 7]
+            counts = len(e.txf) | (len(e.rxf) << 4) | (int(e.irq) << 8) | (int(e.enabled) << 9)
+            return [e.pc, e.x, e.y, e.osr, e.isr, e.crc_value(), self.flags_q, counts][addr & 7]
         return 0
 
     # ---------- convenience (built on host commands only) ----------

@@ -5,7 +5,7 @@ SIM ?= icarus
 TOPLEVEL_LANG ?= verilog
 SRC_DIR ?= $(PWD)/../src
 SRAM_DIR ?= $(PWD)/sram_model
-VERILOG_SOURCES = $(SRC_DIR)/cham_core.v $(SRC_DIR)/cham_engine.v $(SRC_DIR)/cham_imem.v \
+VERILOG_SOURCES = $(SRC_DIR)/cham_core.v $(SRC_DIR)/cham_engine.v $(SRC_DIR)/cham_imem.v $(SRC_DIR)/cham_rdmux.v \
                   $(SRAM_DIR)/RM_IHPSG13_1P_512x32_c2_bm_bist.v \
                   $(SRAM_DIR)/RM_IHPSG13_1P_core_behavioral_bm_bist.v
 TOPLEVEL = cham_core
