@@ -56,6 +56,15 @@ module cham_engine (
     output reg  [2:0]   flag_idx,
     output reg          flag_val,
     output reg          irq,
+    // host read ports (local select, so only 32 wires per engine reach the core):
+    //   *_dbg = 1: debug register *_addr (0 PC, 1 X, 2 Y, 3 OSR, 4 ISR, 5 CRC, 6 FLAGS,
+    //              7 {enabled, irq, 0, rx_cnt, 0, tx_cnt}); *_dbg = 0: RX FIFO head
+    input  wire [2:0]   rda_addr,
+    input  wire         rda_dbg,
+    output wire [31:0]  rda_data,
+    input  wire [2:0]   rdb_addr,
+    input  wire         rdb_dbg,
+    output wire [31:0]  rdb_data,
     output wire [255:0] dbg
 );
 
@@ -657,6 +666,20 @@ module cham_engine (
 
   // unused config bits (spare for future features)
   wire _unused = &{1'b0, r0[31:24], r1[31:30], r2[31:22], r3[31:18], r6[31:7], r7[31:8], strm[31:8]};
+
+  // host read ports (explicit muxes: simulators re-evaluate a function call only when its
+  // arguments change, not when the registers it reads do)
+  wire [31:0] dbg_r [0:7];
+  assign dbg_r[0] = {23'h0, pc};
+  assign dbg_r[1] = x;
+  assign dbg_r[2] = y;
+  assign dbg_r[3] = osr;
+  assign dbg_r[4] = isr;
+  assign dbg_r[5] = crc_val;
+  assign dbg_r[6] = {24'h0, flags_in};
+  assign dbg_r[7] = {22'h0, en, irq, 1'b0, rx_cnt, 1'b0, tx_cnt};
+  assign rda_data = rda_dbg ? dbg_r[rda_addr] : rxf_rdata;
+  assign rdb_data = rdb_dbg ? dbg_r[rdb_addr] : rxf_rdata;
 
   // debug / lockstep observation port
   assign dbg = {31'h0, crc_val, rx_cnt, tx_cnt, crc_on, crc, delay, isr_cnt, osr_cnt,

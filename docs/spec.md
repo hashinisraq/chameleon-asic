@@ -138,6 +138,9 @@ wins), highest engine owns a contested pin, CRC update pipelined by one clock.
   global route). Fix: the SRAM power step lays only the required stripe pairs
   (EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER false), freeing Metal4 tracks above the macros
   (CMOS5L has only Metal1-4 and TopMetal1), and the density target is back to 60 %.
+- Third run (local) still failed in detailed routing. Fix: each engine now selects its own
+  host read value (debug register or RX FIFO head) and sends 32 wires to the core,
+  instead of its ~230-bit debug bus going to one central mux across the chip.
 
 ## 8. Verification
 

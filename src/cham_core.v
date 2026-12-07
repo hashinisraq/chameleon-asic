@@ -50,7 +50,7 @@ module cham_core #(
   wire [20*N-1:0] e_out_val, e_out_own, e_oe_val, e_oe_own;
   wire [N-1:0]    e_flag_we, e_flag_val, e_irq, e_txf_full, e_rxf_nempty;
   wire [3*N-1:0]  e_flag_idx;
-  wire [32*N-1:0] e_rxf_rdata;
+  wire [32*N-1:0] e_rxf_rdata, e_rda, e_rdb;
 
   reg  [N-1:0]    en;
   reg  [7:0]      flags_q;
@@ -92,6 +92,12 @@ module cham_core #(
         .flag_idx   (e_flag_idx[3*g +: 3]),
         .flag_val   (e_flag_val[g]),
         .irq        (e_irq[g]),
+        .rda_addr   (h_addr[2:0]),
+        .rda_dbg    (h_cmd == 4'd9),
+        .rda_data   (e_rda[32*g +: 32]),
+        .rdb_addr   (pk_addr[2:0]),
+        .rdb_dbg    (pk_cmd == 4'd9),
+        .rdb_data   (e_rdb[32*g +: 32]),
         .dbg        (dbg_flat[256*g +: 256])
       );
     end
@@ -151,17 +157,15 @@ module cham_core #(
   // ---------------- host read data (pre-edge) ----------------
   wire [31:0] rd_tx;
   cham_rdmux #(.N(N)) u_rd_tx (
-    .valid (h_valid), .cmd (h_cmd), .eng (h_eng), .addr (h_addr[2:0]),
-    .dbg_flat (dbg_flat), .rxf_flat (e_rxf_rdata), .en (en), .irq (e_irq),
-    .status (status_w), .flags (flags_q), .rdata (rd_tx)
+    .valid (h_valid), .cmd (h_cmd), .eng (h_eng), .eng_data (e_rda),
+    .status (status_w), .rdata (rd_tx)
   );
   always @* h_rdata = rd_tx;
 
   // side-effect-free peek for the SPI port (no FIFO pop)
   cham_rdmux #(.N(N)) u_rd_pk (
-    .valid (1'b1), .cmd (pk_cmd), .eng (pk_eng), .addr (pk_addr[2:0]),
-    .dbg_flat (dbg_flat), .rxf_flat (e_rxf_rdata), .en (en), .irq (e_irq),
-    .status (status_w), .flags (flags_q), .rdata (pk_rdata)
+    .valid (1'b1), .cmd (pk_cmd), .eng (pk_eng), .eng_data (e_rdb),
+    .status (status_w), .rdata (pk_rdata)
   );
   reg pk_ne;
   integer q;
@@ -172,6 +176,6 @@ module cham_core #(
   end
   assign pk_rx_nempty = pk_ne;
 
-  wire _unused = &{1'b0, pin_oe[11:0], pin_val[4:0], h_addr[8:3], pk_addr[8:3]};
+  wire _unused = &{1'b0, pin_oe[11:0], pin_val[4:0], h_addr[8:3], pk_addr[8:3], e_rxf_rdata};
 
 endmodule
