@@ -163,6 +163,12 @@ wins), highest engine owns a contested pin, CRC update pipelined by one clock.
   routing ended with 589 DRC errors (the 110 extra full-height Metal4 stripe pairs and the
   larger DELAY netlist), leaving one signal net shorted to VPWR over macro 1. Fix: keep the
   macro positions, back to EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER false and AREA 2.
+- Run 6 (half stripe pairs): routing clean, but a VPWR stripe again overlapped the macro's
+  own Metal4 (macro x + 4.26 um, y 77-83 um), as in run 4. With full pairs (run 5) that
+  short does not occur, so full pairs are required for this macro. Run 7 follows the
+  official Tiny Tapeout SRAM example exactly: EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER true and
+  no ROUTING_OBSTRUCTIONS (the Metal4 ban over the macros, taken from another entry, left
+  too few Metal4 tracks next to the full stripe pairs in run 5), with AREA 2 synthesis.
 
 ## 8. Verification
 

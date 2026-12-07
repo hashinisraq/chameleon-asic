@@ -69,12 +69,7 @@
     ".*u_imem.u_sram VPWR VGND VDDARRAY! VSS!"
   ],
   "PDN_CFG": "dir::pdn_cfg.tcl",
-  "EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER": false,
-  "ROUTING_OBSTRUCTIONS": [
-    ["Metal4", 14.6, 3.78, 431.24, 122.56],
-    ["Metal4", 666.52, 3.78, 1083.16, 122.56],
-    ["Metal4", 1295.96, 3.78, 1712.6, 122.56]
-  ],
+  "EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER": true,
   "ERROR_ON_PDN_VIOLATIONS": 0,
   "RUN_MAGIC_DRC": 0,
   "ERROR_ON_ILLEGAL_OVERLAPS": 0,
