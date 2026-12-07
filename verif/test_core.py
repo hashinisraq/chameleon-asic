@@ -257,6 +257,90 @@ async def test_crc32_ethernet(dut):
     assert rev == 0xCBF43926, hex(rev)
 
 
+JMP_SRC = """
+; every way X / Y change, each followed at once by every JMP condition that reads them
+    set   x, 5
+    set   y, 5
+    jmp   x!=y, bad
+    set   y, 6
+    jmp   x!=y, ok1
+    jmp   bad
+ok1:
+    mov   x, y
+    jmp   x!=y, bad
+    mov   y, null
+    jmp   !y, ok2
+    jmp   bad
+ok2:
+    jmp   y--, bad
+    jmp   !y, bad
+    set   y, 7
+    mov   osr, ~null
+    out   x, 32
+    jmp   !x, bad
+    jmp   x!=y, ok3
+    jmp   bad
+ok3:
+    pull  block
+    out   y, 32
+    jmp   x!=y, ok4
+    jmp   bad
+ok4:
+    set   x, 1
+    jmp   x--, ok5
+    jmp   bad
+ok5:
+    jmp   !x, ok6
+    jmp   bad
+ok6:
+    in    y, 32
+    mov   x, isr
+    jmp   x!=y, bad
+    set   x, 0
+    jmp   x--, bad
+    jmp   !x, bad
+    jmp   x!=y, ok7
+    jmp   bad
+ok7:
+    irq
+    jmp   ok7
+bad:
+    flag  set 7
+    jmp   bad
+"""
+
+
+@cocotb.test()
+async def test_jump_conditions(dut):
+    """X / Y change by SET, MOV, OUT, IN, x--, y--, followed at once by each JMP condition
+    (the RTL keeps x==0, y==0, x!=y precomputed in flip-flops)."""
+    ls = Lockstep(dut)
+    await ls.reset()
+    await ls.load(0, assemble(JMP_SRC))
+    await ls.ctrl(0b001, 0b001)
+    await ls.cycle((WR_TXF, 0, 0, 0x12345678))
+    for _ in range(60):
+        await ls.cycle()
+    e = ls.model.eng[0]
+    assert e.irq and not (ls.model.flags_q >> 7) & 1, "program took a wrong branch"
+
+
+@cocotb.test()
+async def test_rx_pop_timing(dut):
+    """Engine pushes every cycle into a full RX FIFO while the host reads it: a host read
+    frees its slot only from the next cycle (no same-cycle credit)."""
+    ls = Lockstep(dut)
+    await ls.reset()
+    await ls.load(1, assemble("set x, 0\n.wrap_target\nmov isr, x\npush block\njmp x--, 2\n.wrap"))
+    await ls.ctrl(0b010, 0b010)
+    for _ in range(20):
+        await ls.cycle()
+    for k in range(24):
+        await ls.cycle((RD_RXF, 1, 0, 0) if k % 3 != 2 else None)
+    for _ in range(10):
+        await ls.cycle()
+
+
 # ============================== random ==============================
 def rand_word(rng, lc_heavy):
     w = rng.getrandbits(32)

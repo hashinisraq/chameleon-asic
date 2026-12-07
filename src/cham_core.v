@@ -9,7 +9,9 @@
  * Host bus: h_valid with h_cmd/h_eng/h_addr/h_data for one cycle.
  *   Reads (RD_RXF=4, RD_STATUS=5, RD_DBG=9): h_rdata is valid combinationally
  *   in the same cycle (pre-edge state); RD_RXF pops at the edge.
- *   Writes (WR_IMEM=1, WR_CFG=2, WR_TXF=3, CTRL=6, EXEC=7, STEP=8) act at the edge.
+ *   Writes (WR_IMEM=1, WR_CFG=2, WR_TXF=3, CTRL=6) act at the edge.
+ *   EXEC=7 / STEP=8 are registered: the instruction runs in the NEXT cycle (keeps the
+ *   host data bus out of the engines' execute path).
  */
 `default_nettype none
 
@@ -58,10 +60,25 @@ module cham_core #(
 
   wire            sel_valid = h_valid && (h_eng < N);
 
+  // EXEC instruction word, registered (one per chip: one host transaction per cycle)
+  reg [31:0] exec_instr_q;
+  always @(posedge clk)
+    if (h_valid && h_cmd == EXEC) exec_instr_q <= h_data;
+
   genvar g;
   generate
     for (g = 0; g < N; g = g + 1) begin : g_eng
       wire sel = sel_valid && (h_eng == g);
+      reg exec_q, step_q;
+      always @(posedge clk) begin
+        if (!rst_n) begin
+          exec_q <= 1'b0; step_q <= 1'b0;
+        end else begin
+          exec_q <= sel && h_cmd == EXEC;
+          step_q <= sel && h_cmd == STEP;
+        end
+      end
+
       cham_engine u_eng (
         .clk        (clk),
         .rst_n      (rst_n),
@@ -79,9 +96,9 @@ module cham_core #(
         .rxf_pop    (sel && h_cmd == RD_RXF),
         .rxf_rdata  (e_rxf_rdata[32*g +: 32]),
         .rxf_nempty (e_rxf_nempty[g]),
-        .exec_valid (sel && h_cmd == EXEC),
-        .exec_instr (h_data),
-        .step       (sel && h_cmd == STEP),
+        .exec_valid (exec_q),
+        .exec_instr (exec_instr_q),
+        .step       (step_q),
         .pins_in    (sync2),
         .flags_in   (flags_q),
         .out_val    (e_out_val[20*g +: 20]),

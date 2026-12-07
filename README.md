@@ -45,7 +45,9 @@ protocol is a program, loaded over SPI, so the chip can learn protocols after it
 | Full chip through the SPI port (`test/`): debug burst, FIFO bursts, UART, fast SCK | 4 of 4 |
 | Deliberate SPI bug (prefetch before the RX pop) | caught |
 | Verilator `-Wall` lint, full chip | clean |
-| LibreLane run 4: placement and routing | 42.6 % standard-cell utilisation, routing 0 DRC errors |
+| LibreLane, latest local run | routing 0 DRC errors, LVS clean, 42.5 % standard-cell utilisation; timing work in progress |
+| Jump-condition test (X / Y change, then each JMP condition at once) | pass; a deliberately broken precomputed flag is caught |
+| RX FIFO full + host read + engine push in one cycle | pass; the old same-cycle credit is caught |
 
 ## How to run
 

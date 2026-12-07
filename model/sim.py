@@ -20,6 +20,8 @@ Timing rules (RTL must follow):
     (at most 8 per instruction: the first 8 wire bits);
     an instruction reading CRC sees the value before that clock's update.
   * WR_IMEM is ignored while the engine is enabled.
+  * Host EXEC / STEP run their instruction in the cycle AFTER the transaction.
+  * A host RX FIFO read frees its slot for the engine from the next cycle on.
   * Host transactions: see Chip.cycle.
 """
 from collections import deque
@@ -530,16 +532,27 @@ class Chip:
         return self.outputs()
 
     # ---------- canonical cycle: one host transaction + one clock edge ----------
-    PRE_CMDS = (RD_RXF, RD_STATUS, RD_DBG, EXEC, STEP)   # applied before the edge
+    PRE_CMDS = (RD_RXF, RD_STATUS, RD_DBG)   # applied before the edge
+    # EXEC / STEP are applied after the edge: the instruction runs in the next cycle
 
     def cycle(self, ui_in=0, uio_in=0, op=None):
         """One clock cycle with an optional host op (cmd, eng, addr, data).
         Returns (outputs, read_data). This ordering is what the RTL implements."""
         rdata = None
-        if op is not None and op[0] in self.PRE_CMDS:
+        pop_after = None
+        if op is not None and op[0] == RD_RXF:
+            # read the head before the edge, pop it after: the freed slot is usable by the
+            # engine only from the next cycle
+            e = self.eng[op[1]] if op[1] < self.n else None
+            rdata = e.rxf[0] if e is not None and e.rxf else 0
+            pop_after = e if e is not None and e.rxf else None
+        elif op is not None and op[0] in self.PRE_CMDS:
             rdata = self.host(*op)
         self.step(ui_in, uio_in)
-        if op is not None and op[0] not in self.PRE_CMDS:
+        if pop_after is not None:
+            pop_after.rxf.popleft()
+            op = None
+        if op is not None and op[0] not in self.PRE_CMDS and op[0] != RD_RXF:
             self.host(*op)
         return self.outputs(), rdata
 

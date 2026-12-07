@@ -88,7 +88,9 @@ registered read) from the IHP open PDK.
 
 **Core level.** One transaction per clock: command, engine, 9-bit address, 32-bit data.
 Commands: WR_IMEM 1, WR_CFG 2, WR_TXF 3, RD_RXF 4, RD_STATUS 5, CTRL 6, EXEC 7, STEP 8,
-RD_DBG 9. RD_DBG addresses: 0 PC, 1 X, 2 Y, 3 OSR, 4 ISR, 5 CRC, 6 FLAGS,
+RD_DBG 9. EXEC and STEP are registered: the instruction runs in the cycle after the
+transaction (keeps the host data bus out of the engines' execute path). A RD_RXF frees its FIFO
+slot for the engine from the next cycle. RD_DBG addresses: 0 PC, 1 X, 2 Y, 3 OSR, 4 ISR, 5 CRC, 6 FLAGS,
 7 `{enabled[9], irq[8], rx_count[6:4], tx_count[2:0]}`.
 
 **SPI port** (`cham_host_spi.v`): mode 0, MSB first, pins ui[0] SCK, ui[1] CS_N, ui[2] MOSI,
@@ -169,6 +171,20 @@ wins), highest engine owns a contested pin, CRC update pipelined by one clock.
   official Tiny Tapeout SRAM example exactly: EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER true and
   no ROUTING_OBSTRUCTIONS (the Metal4 ban over the macros, taken from another entry, left
   too few Metal4 tracks next to the full stripe pairs in run 5), with AREA 2 synthesis.
+- Run 7: routing clean; the IR drop check fails with 49 PSM-0043 shorts and PSM-0069. Every
+  IHP SRAM LEF splits each VDD! / VDDARRAY! column with a Metal4 obstruction band (macro y
+  39.085-45.205) and the ExtendPowerStripes step lays one stripe over the whole column. The
+  unmodified official example fails the same way with LibreLane 3.1.0.dev8 (it passed with
+  dev4): TinyTapeout/ttihp-cmos5l-sram-example issue #1. A local run with the IR drop step
+  skipped (not committed) completed: routing 0 DRC errors, Netgen LVS "Circuits match
+  uniquely", hold met in all corners, setup at 50 MHz: typ +3.04 ns, fast +8.92 ns, slow
+  -7.03 ns. The worst path started at the SPI port's data register and ran through the
+  EXEC instruction into the execute logic.
+- Timing fix 1: host EXEC / STEP are registered (the instruction runs one cycle later), and
+  the JMP conditions x == 0, y == 0 and x != y are kept in flip-flops updated with X / Y.
+  A host RX FIFO read frees its slot for the engine from the next cycle (it used to free it
+  in the same cycle, which put the host command decode into the engine's stall logic: the
+  second group of worst paths).
 
 ## 8. Verification
 

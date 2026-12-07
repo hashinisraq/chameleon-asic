@@ -16,7 +16,8 @@
  *
  * Host-side timing (matches Chip.cycle in the model):
  *   - read data (rxf_rdata, dbg) is the pre-edge state;
- *   - rxf_pop frees a slot for an engine PUSH in the same cycle;
+ *   - rxf_pop frees its slot from the NEXT cycle (no same-cycle credit: keeps the host
+ *     command decode out of the engine's stall logic);
  *   - txf_push may use the slot freed by an engine PULL in the same cycle;
  *   - restart has priority over everything the engine does in that cycle;
  *   - exec_valid / step are only legal while the engine is disabled;
@@ -226,13 +227,14 @@ module cham_engine (
   assign txf_full   = (tx_cnt == 3'd4);
   assign rxf_nempty = (rx_cnt != 3'd0);
   assign rxf_rdata  = rxf_nempty ? rx_mem[rx_rd] : 32'h0;
-  wire   rx_can_push = (rx_cnt != 3'd4) || rxf_pop;
+  wire   rx_can_push = (rx_cnt != 3'd4);
 
   // ------------------------------------------------------------------
   // engine state
   // ------------------------------------------------------------------
   reg [7:0]  pc;
   reg [31:0] x, y, osr, isr, crc;
+  reg        x_zero, y_zero, xy_ne;   // JMP conditions, kept in step with X / Y (timing)
   reg [5:0]  osr_cnt, isr_cnt;
   reg [4:0]  delay;
   reg        crc_on;
@@ -356,11 +358,11 @@ module cham_engine (
         3'd0: begin
           case (sel[2:0])
             3'd0: take = 1'b1;
-            3'd1: take = (x == 32'h0);
-            3'd2: take = (x != 32'h0);
-            3'd3: take = (y == 32'h0);
-            3'd4: take = (y != 32'h0);
-            3'd5: take = (x != y);
+            3'd1: take = x_zero;
+            3'd2: take = !x_zero;
+            3'd3: take = y_zero;
+            3'd4: take = !y_zero;
+            3'd5: take = xy_ne;
             3'd6: take = (lc_mode != 2'd0) ? (pins_in[jmp_idx] == lc_lvl) : pins_in[jmp_idx];
             3'd7: take = (osr_cnt < pull_t) || (lc_stuff && (lc_mode == 2'd1 || lc_mode == 2'd2));
           endcase
@@ -639,6 +641,7 @@ module cham_engine (
   always @(posedge clk) begin
     if (!rst_n || restart) begin
       pc <= 8'd0; x <= 32'h0; y <= 32'h0;
+      x_zero <= 1'b1; y_zero <= 1'b1; xy_ne <= 1'b0;
       osr <= 32'h0; osr_cnt <= 6'd32; isr <= 32'h0; isr_cnt <= 6'd0;
       delay <= 5'd0; acc <= 25'd0; crc <= 32'h0; crc_on <= 1'b0; irq <= 1'b0;
       pend_v <= 1'b0; pend_strm <= 8'h0; pend_nb <= 4'd0;
@@ -647,6 +650,7 @@ module cham_engine (
       tx_rd <= 2'd0; tx_cnt <= 3'd0; rx_rd <= 2'd0; rx_cnt <= 3'd0;
     end else begin
       pc <= n_pc; x <= n_x; y <= n_y;
+      x_zero <= (n_x == 32'h0); y_zero <= (n_y == 32'h0); xy_ne <= (n_x != n_y);
       osr <= n_osr; osr_cnt <= n_osr_cnt; isr <= n_isr; isr_cnt <= n_isr_cnt;
       delay <= n_delay; crc <= n_crc; crc_on <= n_crc_on; irq <= n_irq;
       pend_v <= n_pend_v; pend_strm <= n_pend_strm; pend_nb <= n_pend_nb;
