@@ -1,3 +1,5 @@
+![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg) ![](../../workflows/fpga/badge.svg)
+
 # Chameleon: Programmable Protocol Engine
 
 A reprogrammable protocol engine for the
@@ -16,7 +18,9 @@ protocol is a program, loaded over SPI, so the chip can learn protocols after it
 - Second generation of [tt-protocol-emulator](https://github.com/hashinisraq/tt-protocol-emulator):
   all 44 v1 programs reassemble unchanged
 
-Specification: [docs/spec.md](docs/spec.md)
+- Specification: [docs/spec.md](docs/spec.md)
+- Datasheet (Tiny Tapeout): [docs/info.md](docs/info.md)
+- GDS viewer: the repository's GitHub Pages site, after a gds run
 
 ## Status
 
@@ -64,6 +68,12 @@ python3 model/asm.py programs/uart_tx.asm         # assemble a program
 | `programs/` | protocol programs (assembly) |
 | `verif/` | lockstep testbench (cocotb); `sram_model/` IHP SRAM behavioral model (Apache-2.0, IHP PDK Authors) |
 | `docs/` | `spec.md` specification, `info.md` datasheet page |
+
+## Tiny Tapeout
+
+- [What is Tiny Tapeout?](https://tinytapeout.com)
+- [FAQ](https://tinytapeout.com/faq/)
+- [Build your design locally](https://www.tinytapeout.com/guides/local-hardening/)
 
 ## Credits
 
