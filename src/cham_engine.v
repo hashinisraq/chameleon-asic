@@ -1,0 +1,669 @@
+/*
+ * Copyright (c) 2026 Hashin Israq
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * cham_engine: one Chameleon pin engine (docs/spec.md). Cycle-exact implementation of
+ * model/sim.py class Engine.
+ *
+ * Instruction fetch from an SRAM macro (cham_imem, 512 x 32): the macro registers its
+ * read address, so the address presented in a cycle is the PC the engine will have in
+ * the NEXT cycle (n_pc). The SRAM output then always holds imem[pc], and an instruction
+ * executes in the cycle its PC is current, exactly as in the model.
+ *   - every cycle reads n_pc (0 during reset and restart);
+ *   - a host write (only while the engine is disabled) uses the port for one cycle;
+ *     if it writes the current PC, the macro's write-through keeps imem[pc] at the output,
+ *     otherwise the output still holds imem[pc] from the previous read.
+ *
+ * Host-side timing (matches Chip.cycle in the model):
+ *   - read data (rxf_rdata, dbg) is the pre-edge state;
+ *   - rxf_pop frees a slot for an engine PUSH in the same cycle;
+ *   - txf_push may use the slot freed by an engine PULL in the same cycle;
+ *   - restart has priority over everything the engine does in that cycle;
+ *   - exec_valid / step are only legal while the engine is disabled;
+ *   - imem_we is ignored while the engine is enabled.
+ */
+`default_nettype none
+
+module cham_engine (
+    input  wire         clk,
+    input  wire         rst_n,
+    // ---- host side ----
+    input  wire         en,
+    input  wire         restart,
+    input  wire         cfg_we,
+    input  wire [2:0]   cfg_addr,
+    input  wire [31:0]  cfg_wdata,
+    input  wire         imem_we,
+    input  wire [8:0]   imem_addr,
+    input  wire [31:0]  imem_wdata,
+    input  wire         txf_push,
+    input  wire [31:0]  txf_wdata,
+    output wire         txf_full,
+    input  wire         rxf_pop,
+    output wire [31:0]  rxf_rdata,
+    output wire         rxf_nempty,
+    input  wire         exec_valid,
+    input  wire [31:0]  exec_instr,
+    input  wire         step,
+    // ---- chip side ----
+    input  wire [19:0]  pins_in,     // synchronized pin values
+    input  wire [7:0]   flags_in,    // FLAGS (pre-edge)
+    output reg  [19:0]  out_val,
+    output reg  [19:0]  out_own,
+    output reg  [19:0]  oe_val,
+    output reg  [19:0]  oe_own,
+    output reg          flag_we,     // combinational flag write request
+    output reg  [2:0]   flag_idx,
+    output reg          flag_val,
+    output reg          irq,
+    output wire [255:0] dbg
+);
+
+  // ------------------------------------------------------------------
+  // helpers
+  // ------------------------------------------------------------------
+  /* verilator lint_off UNUSEDSIGNAL */
+  function [4:0] mod20;
+    input [5:0] v;
+    reg   [5:0] r;
+    begin
+      if (v >= 6'd60)      r = v - 6'd60;
+      else if (v >= 6'd40) r = v - 6'd40;
+      else if (v >= 6'd20) r = v - 6'd20;
+      else                 r = v;
+      mod20 = r[4:0];
+    end
+  endfunction
+  /* verilator lint_on UNUSEDSIGNAL */
+
+  function [19:0] rotl20;             // b = 0..19
+    input [19:0] v;
+    input [4:0]  b;
+    begin
+      rotl20 = (v << b) | (v >> (5'd20 - b));
+    end
+  endfunction
+
+  function [19:0] rotr20;             // b = 0..19
+    input [19:0] v;
+    input [4:0]  b;
+    begin
+      rotr20 = (v >> b) | (v << (5'd20 - b));
+    end
+  endfunction
+
+  function [31:0] nmask;              // n = 1..32 -> low n bits set
+    input [5:0] n;
+    begin
+      nmask = (n >= 6'd32) ? 32'hFFFF_FFFF : ((32'h1 << n) - 32'h1);
+    end
+  endfunction
+
+  // {mask20, val20} for writing `cnt` pins (clamped to 20) starting at `base`
+  function [39:0] drv;
+    input [4:0]  base;
+    input [4:0]  cnt;
+    input [19:0] value;
+    reg   [19:0] m;
+    reg   [4:0]  b;
+    begin
+      m   = (cnt >= 5'd20) ? 20'hFFFFF : ((20'h1 << cnt) - 20'h1);
+      b   = mod20({1'b0, base});
+      drv = {rotl20(m, b), rotl20(value & m, b)};
+    end
+  endfunction
+
+  function [31:0] bitrev32;
+    input [31:0] v;
+    integer k;
+    begin
+      for (k = 0; k < 32; k = k + 1) bitrev32[k] = v[31-k];
+    end
+  endfunction
+
+  function [5:0] sat32;               // min(v, 32)
+    input [6:0] v;
+    begin
+      sat32 = (v > 7'd32) ? 6'd32 : v[5:0];
+    end
+  endfunction
+
+  function [5:0] nbits;               // count field: 1..32, 0 and 33..63 mean 32
+    input [5:0] v;
+    begin
+      nbits = (v == 6'd0 || v > 6'd32) ? 6'd32 : v;
+    end
+  endfunction
+
+  // CRC stored LEFT-aligned (MSB at bit 31). All 32 bit-steps are computed and the
+  // result after `nb` steps is selected at the end.
+  function [31:0] crc_run;
+    input [31:0] c_in;
+    input [31:0] strm;
+    input [5:0]  nb;            // 0..32
+    input [31:0] poly_al;
+    integer k;
+    reg [32*33-1:0] st;
+    reg [31:0] c;
+    reg top;
+    begin
+      c  = c_in;
+      st = {(32*33){1'b0}};
+      st[31:0] = c;
+      for (k = 0; k < 32; k = k + 1) begin
+        top = c[31] ^ strm[k];
+        c   = {c[30:0], 1'b0} ^ ({32{top}} & poly_al);
+        st[32*(k+1) +: 32] = c;
+      end
+      crc_run = st[32*nb +: 32];
+    end
+  endfunction
+
+  // ------------------------------------------------------------------
+  // config registers (written by host; not affected by restart)
+  // ------------------------------------------------------------------
+  reg [31:0] cfg [0:7];
+  integer ci;
+  always @(posedge clk) begin
+    if (!rst_n) begin
+      for (ci = 0; ci < 8; ci = ci + 1) cfg[ci] <= 32'h0;
+      cfg[0] <= 32'h1;
+    end else if (cfg_we) begin
+      cfg[cfg_addr] <= cfg_wdata;
+    end
+  end
+
+  wire [31:0] r0 = cfg[0], r1 = cfg[1], r2 = cfg[2], r3 = cfg[3];
+  wire [31:0] r4 = cfg[4], r5 = cfg[5], r6 = cfg[6], r7 = cfg[7];
+
+  wire [4:0] out_base    = r1[4:0];
+  wire [4:0] out_count   = r1[9:5];
+  wire [4:0] in_base     = r1[14:10];
+  wire [4:0] set_base    = r1[19:15];
+  wire [4:0] set_count   = r1[24:20];
+  wire [4:0] side_base   = r1[29:25];
+  wire [1:0] side_count  = r2[1:0];
+  wire       side_pindir = r2[2];
+  wire [4:0] jmp_pin     = r2[7:3];
+  wire       out_shr     = r2[8];
+  wire       in_shr      = r2[9];
+  wire       autopull    = r2[10];
+  wire       autopush    = r2[11];
+  wire [5:0] pull_t      = (r2[16:12] == 5'd0) ? 6'd32 : {1'b0, r2[16:12]};
+  wire [5:0] push_t      = (r2[21:17] == 5'd0) ? 6'd32 : {1'b0, r2[21:17]};
+  wire [8:0] wrap_bottom = r3[8:0];
+  wire [8:0] wrap_top    = r3[17:9];
+  wire [31:0] crc_poly   = r4;
+  wire [31:0] crc_init   = r5;
+  wire [5:0] crc_w       = nbits(r6[5:0]);
+  wire       crc_snoop_in = r6[6];
+  wire [31:0] crc_mask   = nmask(crc_w);
+  wire [5:0]  crc_sh     = 6'd32 - crc_w;                   // 0..31
+  wire [31:0] crc_poly_al = (crc_poly & crc_mask) << crc_sh;
+  wire [31:0] crc_init_al = (crc_init & crc_mask) << crc_sh;
+  wire [1:0] lc_mode     = r7[1:0];
+  wire [3:0] stuff_n     = r7[5:2];
+  wire       stuff_any   = r7[6];
+  wire       lc_diff     = r7[7];
+
+  // ------------------------------------------------------------------
+  // FIFOs (4 x 32)
+  // ------------------------------------------------------------------
+  reg [31:0] tx_mem [0:3];
+  reg [1:0]  tx_rd;
+  reg [2:0]  tx_cnt;
+  reg [31:0] rx_mem [0:3];
+  reg [1:0]  rx_rd;
+  reg [2:0]  rx_cnt;
+
+  wire        tx_nempty = (tx_cnt != 3'd0);
+  wire [31:0] tx_head   = tx_mem[tx_rd];
+  assign txf_full   = (tx_cnt == 3'd4);
+  assign rxf_nempty = (rx_cnt != 3'd0);
+  assign rxf_rdata  = rxf_nempty ? rx_mem[rx_rd] : 32'h0;
+  wire   rx_can_push = (rx_cnt != 3'd4) || rxf_pop;
+
+  // ------------------------------------------------------------------
+  // engine state
+  // ------------------------------------------------------------------
+  reg [8:0]  pc;
+  reg [31:0] x, y, osr, isr, crc;
+  reg [5:0]  osr_cnt, isr_cnt;
+  reg [4:0]  delay;
+  reg        crc_on;
+  reg        pend_v;
+  reg [31:0] pend_strm;
+  reg [5:0]  pend_nb;
+  reg [24:0] acc;
+  reg        lc_lvl, lc_last, lc_stuff, lc_half, lc_h1;
+  reg [3:0]  lc_run;
+  wire [31:0] crc_val  = crc >> crc_sh;
+  wire [31:0] crc_base = pend_v ? crc_run(crc, pend_strm, pend_nb, crc_poly_al) : crc;
+  wire [19:0] pins_rot = rotr20(pins_in, mod20({1'b0, in_base}));
+  wire [31:0] pins32   = {pins_rot[11:0], pins_rot};          // pins wrap modulo 20
+
+  // fractional clock divider: tick when acc + 256 >= div
+  wire [16:0] div_int  = (r0[15:0] == 16'h0) ? 17'h10000 : {1'b0, r0[15:0]};
+  wire [24:0] div      = {div_int, r0[23:16]};
+  wire [24:0] acc_add  = acc + 25'd256;
+  wire        tick_now = en && (acc_add >= div);
+
+  // ------------------------------------------------------------------
+  // instruction memory: SRAM macro, read address = next PC
+  // ------------------------------------------------------------------
+  wire [31:0] imem_dout;
+  reg  [8:0]  n_pc;
+  wire        host_wr  = imem_we && !en;
+  wire        sram_ren = !host_wr || (imem_addr == pc);   // write-through keeps imem[pc]
+  wire [8:0]  sram_addr = host_wr ? imem_addr : ((!rst_n || restart) ? 9'd0 : n_pc);
+
+  cham_imem u_imem (
+    .clk   (clk),
+    .we    (host_wr),
+    .re    (sram_ren),
+    .addr  (sram_addr),
+    .wdata (imem_wdata),
+    .rdata (imem_dout)
+  );
+
+  wire issue     = exec_valid || step || (tick_now && delay == 5'd0);
+  wire dec_delay = tick_now && delay != 5'd0 && !exec_valid && !step;
+  wire [31:0] instr = exec_valid ? exec_instr : imem_dout;
+  wire [4:0]  jmp_idx   = mod20({1'b0, jmp_pin});
+  wire [4:0]  wpin_idx  = mod20({1'b0, in_base} + {1'b0, instr[4:0]});
+  wire [4:0]  wgpio_idx = mod20({1'b0, instr[4:0]});
+
+  // ------------------------------------------------------------------
+  // execute (combinational next state)
+  // ------------------------------------------------------------------
+  reg [5:0]  n_osr_cnt, n_isr_cnt;
+  reg [4:0]  n_delay;
+  reg [31:0] n_x, n_y, n_osr, n_isr, n_crc;
+  reg        n_crc_on, n_irq;
+  reg        n_pend_v;
+  reg [31:0] n_pend_strm;
+  reg [5:0]  n_pend_nb;
+  reg [19:0] n_out_val, n_out_own, n_oe_val, n_oe_own;
+  reg        tx_pop, rx_push;
+  reg [31:0] rx_push_data;
+  reg        n_lc_lvl, n_lc_last, n_lc_stuff, n_lc_half, n_lc_h1;
+  reg [3:0]  n_lc_run;
+  reg        lc_act, lc_hold, lc_b, lc_s, lc_raw, lc_l, lc_emit_v;
+
+  reg [2:0]  op;
+  reg [4:0]  dly;
+  reg [19:0] args;
+  reg [3:0]  sel;                    // args[19:16]: condition / source / destination / sub-op
+  reg [5:0]  n, nb;
+  reg [2:0]  sv;
+  reg        side_en, stall, take, will_push, feed;
+  reg [8:0]  jaddr;
+  reg [31:0] v, data, osr_src, strm, m;
+  reg [5:0]  cnt_src;
+  reg [39:0] dr;
+  reg        ed_valid, ed_dirs;
+  reg [4:0]  ed_base, ed_cnt;
+  reg [19:0] ed_val;
+
+  always @* begin
+    n_pc = pc; n_x = x; n_y = y; n_osr = osr; n_isr = isr; n_crc = crc_base;
+    n_pend_v = 1'b0; n_pend_strm = 32'h0; n_pend_nb = 6'd0;
+    n_osr_cnt = osr_cnt; n_isr_cnt = isr_cnt; n_delay = delay;
+    n_crc_on = crc_on; n_irq = irq;
+    n_out_val = out_val; n_out_own = out_own; n_oe_val = oe_val; n_oe_own = oe_own;
+    tx_pop = 1'b0; rx_push = 1'b0; rx_push_data = 32'h0;
+    flag_we = 1'b0; flag_idx = 3'd0; flag_val = 1'b0;
+    stall = 1'b0; take = 1'b0; jaddr = 9'd0; feed = 1'b0; strm = 32'h0; nb = 6'd0;
+    ed_valid = 1'b0; ed_dirs = 1'b0; ed_base = 5'd0; ed_cnt = 5'd0; ed_val = 20'h0;
+    v = 32'h0; data = 32'h0; osr_src = osr; cnt_src = osr_cnt; m = 32'h0;
+    will_push = 1'b0; dr = 40'h0;
+    n_lc_lvl = lc_lvl; n_lc_last = lc_last; n_lc_stuff = lc_stuff;
+    n_lc_half = lc_half; n_lc_h1 = lc_h1; n_lc_run = lc_run;
+    lc_act = 1'b0; lc_hold = 1'b0; lc_b = 1'b0; lc_s = 1'b0; lc_raw = 1'b0;
+    lc_l = 1'b0; lc_emit_v = 1'b0;
+
+    op      = instr[31:29];
+    dly     = instr[28:24];
+    side_en = (side_count != 2'd0) && instr[23];
+    sv      = instr[22:20] & ((3'h1 << side_count) - 3'h1);
+    args    = instr[19:0];
+    sel     = args[19:16];
+    n       = nbits(args[5:0]);
+
+    if (dec_delay) n_delay = delay - 5'd1;
+    if (step)      n_delay = 5'd0;
+
+    if (issue) begin
+      // ---- side-set: applied at issue, even if the instruction stalls ----
+      if (side_en) begin
+        dr = drv(side_base, {3'b0, side_count}, {17'b0, sv});
+        if (side_pindir) begin
+          n_oe_val = (n_oe_val & ~dr[39:20]) | dr[19:0];
+          n_oe_own = n_oe_own | dr[39:20];
+        end else begin
+          n_out_val = (n_out_val & ~dr[39:20]) | dr[19:0];
+          n_out_own = n_out_own | dr[39:20];
+        end
+      end
+
+      case (op)
+        // ---------------- JMP ----------------
+        3'd0: begin
+          case (sel[2:0])
+            3'd0: take = 1'b1;
+            3'd1: take = (x == 32'h0);
+            3'd2: take = (x != 32'h0);
+            3'd3: take = (y == 32'h0);
+            3'd4: take = (y != 32'h0);
+            3'd5: take = (x != y);
+            3'd6: take = (lc_mode != 2'd0) ? (pins_in[jmp_idx] == lc_lvl) : pins_in[jmp_idx];
+            3'd7: take = (osr_cnt < pull_t) || (lc_stuff && (lc_mode == 2'd1 || lc_mode == 2'd2));
+          endcase
+          if (sel[3]) take = 1'b0;                          // reserved conditions
+          if (sel == 4'd2) n_x = x - 32'h1;
+          if (sel == 4'd4) n_y = y - 32'h1;
+          jaddr = args[8:0];
+        end
+
+        // ---------------- WAIT ----------------
+        3'd1: begin
+          case (args[18:17])
+            2'd0: v[0] = pins_in[wpin_idx];
+            2'd1: v[0] = pins_in[wgpio_idx];
+            2'd2: v[0] = flags_in[args[2:0]];
+            default: v[0] = args[19];
+          endcase
+          if (v[0] != args[19]) begin
+            stall = 1'b1;
+          end else if (args[18:17] == 2'd2 && args[19]) begin
+            flag_we = 1'b1; flag_idx = args[2:0]; flag_val = 1'b0;
+          end
+        end
+
+        // ---------------- IN ----------------
+        3'd2: begin
+          lc_act  = (lc_mode != 2'd0) && (sel == 4'd0) && (n == 6'd1);
+          lc_s    = pins_rot[0];
+          lc_b    = (lc_mode == 2'd2) ? (lc_s == lc_lvl) : lc_s;
+          lc_hold = lc_act && ((lc_mode == 2'd3) ? !lc_half : lc_stuff);
+          will_push = autopush && (sat32({1'b0, isr_cnt} + {1'b0, n}) >= push_t);
+          if (lc_hold) begin
+            if (lc_mode == 2'd3) begin
+              n_lc_h1 = lc_s; n_lc_half = 1'b1; n_lc_lvl = lc_s;
+            end else begin
+              if (lc_b != (stuff_any ? ~lc_last : 1'b0)) begin          // stuff error
+                n_irq = 1'b1; n_isr = 32'h0; n_isr_cnt = 6'd0;
+                take = 1'b1; jaddr = wrap_bottom;
+              end
+              n_lc_lvl = lc_s; n_lc_stuff = 1'b0; n_lc_last = lc_b;
+              n_lc_run = stuff_any ? 4'd1 : 4'd0;
+            end
+          end else if (will_push && !rx_can_push) begin
+            stall = 1'b1;
+          end else begin
+            case (sel)
+              4'd0: v = pins32;
+              4'd1: v = x;
+              4'd2: v = y;
+              4'd4: v = isr;
+              4'd5: v = osr;
+              4'd6: v = crc_val;
+              default: v = 32'h0;
+            endcase
+            if (lc_act) begin
+              v = {31'b0, lc_b};
+              if (lc_mode == 2'd3) begin
+                n_lc_half = 1'b0; n_lc_lvl = lc_s;
+              end else begin
+                n_lc_lvl = lc_s;
+                if (stuff_any) n_lc_run = (lc_b == lc_last) ? ((lc_run == 4'd15) ? 4'd15 : lc_run + 4'd1) : 4'd1;
+                else           n_lc_run = lc_b ? ((lc_run == 4'd15) ? 4'd15 : lc_run + 4'd1) : 4'd0;
+                n_lc_last = lc_b;
+                if (stuff_n != 4'd0 && n_lc_run >= stuff_n) n_lc_stuff = 1'b1;
+              end
+            end
+            v = v & nmask(n);
+            if (in_shr) n_isr = (n == 6'd32) ? v : ((isr >> n) | (v << (6'd32 - n)));
+            else        n_isr = (n == 6'd32) ? v : ((isr << n) | v);
+            n_isr_cnt = sat32({1'b0, isr_cnt} + {1'b0, n});
+            if (crc_on && crc_snoop_in) begin
+              feed = 1'b1; strm = v; nb = n;
+            end
+            if (will_push) begin
+              rx_push = 1'b1; rx_push_data = n_isr;
+              n_isr = 32'h0; n_isr_cnt = 6'd0;
+            end
+            if (lc_act && lc_mode == 2'd3 && lc_h1 == lc_s) begin
+              n_irq = 1'b1; n_isr = 32'h0; n_isr_cnt = 6'd0;
+              feed = 1'b0; rx_push = 1'b0;
+              take = 1'b1; jaddr = wrap_bottom;
+            end
+          end
+        end
+
+        // ---------------- OUT ----------------
+        3'd3: begin
+          lc_act = (lc_mode != 2'd0) && (sel == 4'd0) && (n == 6'd1);
+          if (lc_act && lc_mode != 2'd3 && lc_stuff) begin
+            lc_hold = 1'b1; lc_emit_v = 1'b1;
+            lc_raw = stuff_any ? ~lc_last : 1'b0;
+            n_lc_stuff = 1'b0; n_lc_last = lc_raw; n_lc_run = stuff_any ? 4'd1 : 4'd0;
+          end else if (autopull && osr_cnt >= pull_t) begin
+            if (!tx_nempty) begin
+              stall = 1'b1;
+            end else begin
+              tx_pop = 1'b1; osr_src = tx_head; cnt_src = 6'd0;
+            end
+          end
+          if (!stall && !lc_hold) begin
+            m = nmask(n);
+            if (out_shr) begin
+              data  = osr_src & m;
+              n_osr = (n == 6'd32) ? 32'h0 : (osr_src >> n);
+              strm  = osr_src;
+            end else begin
+              data  = (n == 6'd32) ? osr_src : ((osr_src >> (6'd32 - n)) & m);
+              n_osr = (n == 6'd32) ? 32'h0 : (osr_src << n);
+              strm  = bitrev32(osr_src);
+            end
+            n_osr_cnt = sat32({1'b0, cnt_src} + {1'b0, n});
+            if (crc_on && !crc_snoop_in) begin
+              feed = 1'b1; nb = n;
+            end
+            if (lc_act) begin
+              lc_b = data[0]; lc_emit_v = 1'b1;
+              if (lc_mode == 2'd3 && !lc_half) begin
+                lc_hold = 1'b1;
+                n_osr = osr_src; n_osr_cnt = cnt_src; feed = 1'b0;
+                lc_l = ~lc_b; n_lc_half = 1'b1;
+              end else if (lc_mode == 2'd3) begin
+                lc_l = lc_b; n_lc_half = 1'b0;
+              end else begin
+                lc_raw = lc_b;
+                if (stuff_any) n_lc_run = (lc_b == lc_last) ? ((lc_run == 4'd15) ? 4'd15 : lc_run + 4'd1) : 4'd1;
+                else           n_lc_run = lc_b ? ((lc_run == 4'd15) ? 4'd15 : lc_run + 4'd1) : 4'd0;
+                n_lc_last = lc_b;
+                if (stuff_n != 4'd0 && n_lc_run >= stuff_n) n_lc_stuff = 1'b1;
+              end
+            end else case (sel)
+              4'd0: begin ed_valid = 1'b1; ed_base = out_base; ed_cnt = out_count; ed_val = data[19:0]; end
+              4'd1: n_x = data;
+              4'd2: n_y = data;
+              4'd4: begin ed_valid = 1'b1; ed_dirs = 1'b1; ed_base = out_base; ed_cnt = out_count; ed_val = data[19:0]; end
+              4'd5: begin take = 1'b1; jaddr = data[8:0]; end
+              4'd6: begin n_isr = data; n_isr_cnt = n; end
+              default: ;
+            endcase
+          end
+          if (lc_emit_v) begin
+            if (lc_mode == 2'd1)      n_lc_lvl = lc_raw;
+            else if (lc_mode == 2'd2) n_lc_lvl = lc_raw ? lc_lvl : ~lc_lvl;
+            else                      n_lc_lvl = lc_l;
+            ed_valid = 1'b1; ed_base = out_base; ed_cnt = lc_diff ? 5'd2 : 5'd1;
+            ed_val = {18'b0, ~n_lc_lvl, n_lc_lvl};
+          end
+        end
+
+        // ---------------- PUSH / PULL ----------------
+        3'd4: begin
+          if (args[19]) begin                                 // PULL
+            if (args[18] && osr_cnt < pull_t) begin
+              // ifempty not satisfied: no-op
+            end else if (tx_nempty) begin
+              tx_pop = 1'b1; n_osr = tx_head; n_osr_cnt = 6'd0;
+            end else if (args[17]) begin
+              stall = 1'b1;
+            end else begin
+              n_osr = x; n_osr_cnt = 6'd0;
+            end
+          end else begin                                      // PUSH
+            if (args[18] && isr_cnt < push_t) begin
+              // iffull not satisfied: no-op
+            end else if (rx_can_push) begin
+              rx_push = 1'b1; rx_push_data = isr; n_isr = 32'h0; n_isr_cnt = 6'd0;
+            end else if (args[17]) begin
+              stall = 1'b1;
+            end else begin
+              n_isr = 32'h0; n_isr_cnt = 6'd0;
+            end
+          end
+        end
+
+        // ---------------- MOV ----------------
+        3'd5: begin
+          case (args[13:10])
+            4'd0: v = pins32;
+            4'd1: v = x;
+            4'd2: v = y;
+            4'd4: v = tx_nempty ? 32'h0 : 32'hFFFF_FFFF;
+            4'd5: v = isr;
+            4'd6: v = osr;
+            4'd7: v = crc_val;
+            default: v = 32'h0;
+          endcase
+          if (args[15:14] == 2'd1)      v = ~v;
+          else if (args[15:14] == 2'd2) v = bitrev32(v);
+          case (sel)
+            4'd0: begin ed_valid = 1'b1; ed_base = out_base; ed_cnt = out_count; ed_val = v[19:0]; end
+            4'd1: n_x = v;
+            4'd2: n_y = v;
+            4'd3: begin ed_valid = 1'b1; ed_dirs = 1'b1; ed_base = out_base; ed_cnt = out_count; ed_val = v[19:0]; end
+            4'd4: n_crc = (v & crc_mask) << crc_sh;
+            4'd5: begin take = 1'b1; jaddr = v[8:0]; end
+            4'd6: begin n_isr = v; n_isr_cnt = 6'd0; end
+            4'd7: begin n_osr = v; n_osr_cnt = 6'd0; end
+            default: ;
+          endcase
+        end
+
+        // ---------------- SET ----------------
+        3'd6: begin
+          case (sel)
+            4'd0: begin ed_valid = 1'b1; ed_base = set_base; ed_cnt = set_count; ed_val = {4'b0, args[15:0]}; end
+            4'd1: n_x = {16'b0, args[15:0]};
+            4'd2: n_y = {16'b0, args[15:0]};
+            4'd4: begin ed_valid = 1'b1; ed_dirs = 1'b1; ed_base = set_base; ed_cnt = set_count; ed_val = {4'b0, args[15:0]}; end
+            default: ;
+          endcase
+        end
+
+        // ---------------- SYS ----------------
+        default: begin
+          case (sel)
+            4'd0: begin flag_we = 1'b1; flag_idx = args[2:0]; flag_val = 1'b1; end
+            4'd1: begin flag_we = 1'b1; flag_idx = args[2:0]; flag_val = 1'b0; end
+            4'd2: n_crc = crc_init_al;
+            4'd3: n_crc_on = 1'b1;
+            4'd4: n_crc_on = 1'b0;
+            4'd5: n_irq = 1'b1;
+            4'd6: begin
+              n_lc_lvl = args[0]; n_lc_run = 4'd0; n_lc_last = 1'b0;
+              n_lc_stuff = 1'b0; n_lc_half = 1'b0; n_lc_h1 = 1'b0;
+            end
+            default: ;
+          endcase
+        end
+      endcase
+
+      // ---- commit / discard ----
+      if (stall) begin
+        n_pc = pc; n_x = x; n_y = y; n_osr = osr; n_isr = isr; n_crc = crc_base;
+        n_osr_cnt = osr_cnt; n_isr_cnt = isr_cnt;
+        n_crc_on = crc_on; n_irq = irq;
+        n_lc_lvl = lc_lvl; n_lc_last = lc_last; n_lc_stuff = lc_stuff;
+        n_lc_half = lc_half; n_lc_h1 = lc_h1; n_lc_run = lc_run;
+        tx_pop = 1'b0; rx_push = 1'b0;
+        flag_we = 1'b0;
+      end else begin
+        if (ed_valid) begin
+          dr = drv(ed_base, ed_cnt, ed_val);
+          if (ed_dirs) begin
+            n_oe_val = (n_oe_val & ~dr[39:20]) | dr[19:0];
+            n_oe_own = n_oe_own | dr[39:20];
+          end else begin
+            n_out_val = (n_out_val & ~dr[39:20]) | dr[19:0];
+            n_out_own = n_out_own | dr[39:20];
+          end
+        end
+        if (feed) begin
+          n_pend_v = 1'b1; n_pend_strm = strm; n_pend_nb = nb;
+        end
+        if (!exec_valid) n_delay = dly;
+        if (take)               n_pc = jaddr;
+        else if (exec_valid)    n_pc = pc;
+        else if (pc == wrap_top) n_pc = wrap_bottom;
+        else                    n_pc = pc + 9'd1;
+      end
+    end
+  end
+
+  // ------------------------------------------------------------------
+  // sequential
+  // ------------------------------------------------------------------
+  wire tx_push_ok = txf_push && (!txf_full || tx_pop);
+  wire rx_pop_ok  = rxf_pop && rxf_nempty;
+
+  always @(posedge clk) begin
+    if (!rst_n) begin
+      out_val <= 20'h0; out_own <= 20'h0; oe_val <= 20'h0; oe_own <= 20'h0;
+    end else begin
+      out_val <= n_out_val; out_own <= n_out_own; oe_val <= n_oe_val; oe_own <= n_oe_own;
+    end
+  end
+
+  always @(posedge clk) begin
+    if (!rst_n || restart) begin
+      pc <= 9'd0; x <= 32'h0; y <= 32'h0;
+      osr <= 32'h0; osr_cnt <= 6'd32; isr <= 32'h0; isr_cnt <= 6'd0;
+      delay <= 5'd0; acc <= 25'd0; crc <= 32'h0; crc_on <= 1'b0; irq <= 1'b0;
+      pend_v <= 1'b0; pend_strm <= 32'h0; pend_nb <= 6'd0;
+      lc_lvl <= 1'b0; lc_last <= 1'b0; lc_stuff <= 1'b0; lc_half <= 1'b0;
+      lc_h1 <= 1'b0; lc_run <= 4'd0;
+      tx_rd <= 2'd0; tx_cnt <= 3'd0; rx_rd <= 2'd0; rx_cnt <= 3'd0;
+    end else begin
+      pc <= n_pc; x <= n_x; y <= n_y;
+      osr <= n_osr; osr_cnt <= n_osr_cnt; isr <= n_isr; isr_cnt <= n_isr_cnt;
+      delay <= n_delay; crc <= n_crc; crc_on <= n_crc_on; irq <= n_irq;
+      pend_v <= n_pend_v; pend_strm <= n_pend_strm; pend_nb <= n_pend_nb;
+      lc_lvl <= n_lc_lvl; lc_last <= n_lc_last; lc_stuff <= n_lc_stuff;
+      lc_half <= n_lc_half; lc_h1 <= n_lc_h1; lc_run <= n_lc_run;
+      if (en) acc <= tick_now ? acc_add - div : acc_add;
+
+      if (tx_push_ok) tx_mem[tx_rd + tx_cnt[1:0]] <= txf_wdata;
+      if (tx_pop) tx_rd <= tx_rd + 2'd1;
+      tx_cnt <= tx_cnt + {2'b0, tx_push_ok} - {2'b0, tx_pop};
+
+      if (rx_push) rx_mem[rx_rd + rx_cnt[1:0]] <= rx_push_data;
+      if (rx_pop_ok) rx_rd <= rx_rd + 2'd1;
+      rx_cnt <= rx_cnt + {2'b0, rx_push} - {2'b0, rx_pop_ok};
+    end
+  end
+
+  // unused config bits (spare for future features)
+  wire _unused = &{1'b0, r0[31:24], r1[31:30], r2[31:22], r3[31:18], r6[31:7], r7[31:8]};
+
+  // debug / lockstep observation port
+  assign dbg = {31'h0, crc_val, rx_cnt, tx_cnt, crc_on, crc, delay, isr_cnt, osr_cnt,
+                isr, osr, y, x, pc};
+
+endmodule

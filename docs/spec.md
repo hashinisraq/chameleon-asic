@@ -1,0 +1,113 @@
+# Chameleon: specification (draft 1)
+
+Chameleon is a reprogrammable protocol engine for the Tiny Tapeout IHP SG13CMOS5L shuttle
+(8x4 tiles). A host loads programs over SPI; **3 engines** run them at the same time with
+cycle-exact pin timing. It is the second generation of
+[tt-protocol-emulator](https://github.com/hashinisraq/tt-protocol-emulator) (v1): same
+programming model, now with SRAM program memory, a 32-bit datapath and 32-bit instructions.
+
+Status of this draft: engine, core, model, assembler and lockstep verification are done
+(phase 1). Host port, chip top, deep FIFOs in SRAM and the physical design follow.
+
+## 1. What changes from v1
+
+| | v1 | Chameleon |
+|---|---|---|
+| Program memory | 32 x 16 bit per engine, flip-flops | **512 x 32 bit per engine, IHP SRAM macro** |
+| Instruction | 16 bit, side-set shares the delay field | **32 bit: 5-bit delay always, 3 side-set pins, 20-bit argument** |
+| Datapath (X, Y, OSR, ISR, FIFO words) | 16 bit | **32 bit** |
+| CRC unit | 1-16 bit | **1-32 bit** (CRC-32 / Ethernet FCS) |
+| SET immediate | 5 bit | **16 bit** |
+| Shift count | 1-16 | **1-32** |
+| Jump range | 32 words | **512 words** |
+| v1 programs | | **reassemble unchanged** (see §8) |
+
+## 2. Instruction format
+
+```
+ 31  29 28    24  23   22  20  19                                   0
+[  op  ][ delay ][ sen ][ side ][               args                ]
+```
+
+- `delay` 0-31: extra ticks after the instruction completes.
+- `sen` = 1: drive the side-set pins (SIDE_COUNT of them, 0-3) with `side` at issue.
+- `args[19:16]` is the selector of every instruction (condition, source, destination,
+  sub-operation). Selector values not listed are reserved: they do nothing (JMP: not taken,
+  IN source: zeros, OUT / MOV destination: none).
+
+| op | Instruction | args |
+|---|---|---|
+| 0 | `JMP cond, addr` | [19:16] cond, [8:0] address |
+| 1 | `WAIT pol, src, idx` | [19] polarity, [18:17] source (pin, gpio, flag), [4:0] index |
+| 2 | `IN src, n` | [19:16] source, [5:0] count (1-32, 0 = 32) |
+| 3 | `OUT dst, n` | [19:16] destination, [5:0] count |
+| 4 | `PUSH` / `PULL` | [19] pull, [18] iffull / ifempty, [17] block |
+| 5 | `MOV dst, op src` | [19:16] destination, [15:14] op (none, invert, bit-reverse), [13:10] source |
+| 6 | `SET dst, imm` | [19:16] destination, [15:0] immediate |
+| 7 | system | [19:16] sub-op: flag set, flag clr, crc reset, crc on, crc off, irq, lc reset; [7:0] index |
+
+Operand codes, line coder behaviour and stall rules are those of v1
+([docs/isa.md in v1](https://github.com/hashinisraq/tt-protocol-emulator/blob/main/docs/isa.md)),
+widened to 32 bits:
+
+- JMP conditions: always, !x, x--, !y, y--, x!=y, pin, !osre.
+- IN sources: pins, x, y, null, isr, osr, crc. OUT destinations: pins, x, y, null, pindirs, pc, isr.
+- MOV destinations: pins, x, y, pindirs, crc, pc, isr, osr. MOV sources: pins, x, y, null,
+  status, isr, osr, crc.
+- `in pins, n` and `mov x, pins` read pins IN_BASE + i modulo 20.
+- Pin writes (OUT_COUNT, SET_COUNT) clamp to 20 pins.
+
+## 3. Configuration registers (32 bit, per engine)
+
+| Reg | Fields |
+|---|---|
+| 0 CLKDIV | [15:0] integer (0 = 65536), [23:16] fraction /256 |
+| 1 PINS | [4:0] OUT_BASE, [9:5] OUT_COUNT, [14:10] IN_BASE, [19:15] SET_BASE, [24:20] SET_COUNT, [29:25] SIDE_BASE |
+| 2 SHIFT | [1:0] SIDE_COUNT, [2] SIDE_PINDIR, [7:3] JMP_PIN, [8] OUT_SHR, [9] IN_SHR, [10] AUTOPULL, [11] AUTOPUSH, [16:12] PULL_THRESH (0 = 32), [21:17] PUSH_THRESH (0 = 32) |
+| 3 WRAP | [8:0] WRAP_BOTTOM, [17:9] WRAP_TOP |
+| 4 CRC_POLY | [31:0] |
+| 5 CRC_INIT | [31:0] |
+| 6 CRC_CFG | [5:0] width (1-32, 0 = 32), [6] snoop IN instead of OUT |
+| 7 LINECODE | [1:0] mode (off, NRZ, NRZI, Manchester), [5:2] STUFF_N, [6] STUFF_ANY, [7] differential |
+
+## 4. Instruction memory in SRAM
+
+Each engine has its own `RM_IHPSG13_1P_512x32_c2_bm_bist` (512 x 32, single port,
+registered read) from the IHP open PDK.
+
+- **Fetch.** The macro registers its address, so the engine presents the PC it will have in
+  the next cycle (the same next-PC logic that updates the PC register). The macro output
+  then always holds `imem[pc]` and every instruction executes in the cycle its PC is
+  current: no fetch bubble, no change in timing against the model.
+- **Host writes.** Allowed only while the engine is disabled (ignored otherwise). A write to
+  the current PC uses the macro's write-through so the output stays `imem[pc]`.
+- **Reset.** The SRAM has no reset; the host loads a program before enabling an engine.
+
+## 5. Host interface (core level)
+
+One transaction per clock: command, engine, 9-bit address, 32-bit data. Commands:
+WR_IMEM 1, WR_CFG 2, WR_TXF 3, RD_RXF 4, RD_STATUS 5, CTRL 6, EXEC 7, STEP 8, RD_DBG 9.
+The SPI framing of these transactions is defined with the host port (next phase).
+
+## 6. Timing rules
+
+Unchanged from v1: 2-flop input synchronizer, divider tick when acc + 256 >= div, side-set
+at issue even when stalled, delay after completion, flags visible next cycle (higher engine
+wins), highest engine owns a contested pin, CRC update pipelined by one clock.
+
+## 7. Verification (phase 1)
+
+- Golden model `model/sim.py` (cycle accurate), assembler `model/asm.py`, self-tests.
+- Lockstep (`verif/`): the RTL with the IHP SRAM behavioral model against the model,
+  compared every clock (pins, flags, host reads, every engine register).
+  - v1 UART program unchanged; 50-instruction program at addresses 440-489 with 32-bit
+    counters; host write rules (write-through at the PC); CRC-32 check value 0xCBF43926.
+  - Random programs over all 512 words, random config, pins and host traffic.
+- The tests were checked against deliberate fetch bugs (address = PC instead of next PC;
+  write-through on every write): both are caught.
+
+## 8. Running v1 programs
+
+All 44 v1 programs assemble without changes. Differences to know when porting host code:
+MSB-first data is left-aligned to bit 31 (not 15), a threshold of 0 means 32, and
+`mov x, status` gives 32 ones.

@@ -1,42 +1,66 @@
-![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg) ![](../../workflows/fpga/badge.svg)
+# Chameleon: Programmable Protocol Engine
 
-# Tiny Tapeout Verilog Project Template
+A reprogrammable protocol engine for the
+[Jane Street protocol emulator ASIC competition](https://blog.janestreet.com/protocol-emulator-asic-competition/),
+on [Tiny Tapeout](https://tinytapeout.com) (IHP SG13CMOS5L, 8x4 tiles). A HYMUX project.
 
-- [Read the documentation for project](docs/info.md)
+Instead of fixed UART / SPI / I2C blocks, Chameleon has **3 programmable pin engines**. A
+protocol is a program, loaded over SPI, so the chip can learn protocols after it is made.
 
-## What is Tiny Tapeout?
+- **3 engines** running different protocols at the same time, cycle-exact timing
+- **512 x 32-bit program memory per engine** (IHP SRAM macro), fetched with no bubble
+- 32-bit instructions: 8 opcodes, 5-bit delay, up to 3 side-set pins, 16-bit immediates
+- 32-bit datapath, CRC unit 1-32 bits (CRC-32 / Ethernet), line coder (NRZ, NRZI,
+  Manchester, bit stuffing), cross-engine flags, debug port
+- Second generation of [tt-protocol-emulator](https://github.com/hashinisraq/tt-protocol-emulator):
+  all 44 v1 programs reassemble unchanged
 
-Tiny Tapeout is an educational project that aims to make it easier and cheaper than ever to get your digital and analog designs manufactured on a real chip.
+Specification: [docs/spec.md](docs/spec.md)
 
-To learn more and get started, visit https://tinytapeout.com.
+## Status
 
-## Set up your Verilog project
+| Phase | Content | State |
+|---|---|---|
+| 1 | engine + SRAM fetch, core, golden model, assembler, lockstep verification | done |
+| 2 | host SPI port, chip top, SRAM macros in the layout, first GDS | next |
+| 3 | deep FIFOs and data buffers in SRAM, line coder and CRC extensions | |
+| 4 | protocol programs and tests (v1 set plus USB full speed, 10BASE-T) | |
+| 5 | formal, coverage, mutation, sigrok, playground, write-up | |
 
-1. Add your Verilog files to the `src` folder.
-2. Edit the [info.yaml](info.yaml) and update information about your project, paying special attention to the `source_files` and `top_module` properties. If you are upgrading an existing Tiny Tapeout project, check out our [online info.yaml migration tool](https://tinytapeout.github.io/tt-yaml-upgrade-tool/).
-3. Edit [docs/info.md](docs/info.md) and add a description of your project.
-4. Adapt the testbench to your design. See [test/README.md](test/README.md) for more information.
+## Verification (phase 1)
 
-The GitHub action will automatically build the ASIC files using [LibreLane](https://www.zerotoasiccourse.com/terminology/librelane/).
+| Check | Result |
+|---|---|
+| Model and assembler self-tests | 4 of 4 |
+| RTL (with the IHP SRAM model) vs golden model, compared every clock | 4 directed tests |
+| Random programs over all 512 words, random config, pins and host traffic | 20 seeds x 4,000 cycles (111,220 cycles), 0 mismatches |
+| Deliberate fetch bugs (wrong SRAM address, wrong write-through) | both caught |
+| Verilator `-Wall` lint | clean |
 
-## Enable GitHub actions to build the results page
+## How to run
 
-- [Enabling GitHub Pages](https://tinytapeout.com/faq/#my-github-action-is-failing-on-the-pages-part)
+Requires Python 3.9+, Icarus Verilog and cocotb (Linux or WSL).
 
-## Resources
+```bash
+python3 model/test_model.py                       # model + assembler
+cd verif && make                                  # RTL vs model lockstep
+make TESTCASE=test_random_lockstep SEEDS=20 CYCLES=4000
+python3 model/asm.py programs/uart_tx.asm         # assemble a program
+```
 
-- [FAQ](https://tinytapeout.com/faq/)
-- [Digital design lessons](https://tinytapeout.com/digital_design/)
-- [Learn how semiconductors work](https://tinytapeout.com/siliwiz/)
-- [Join the community](https://tinytapeout.com/discord)
-- [Build your design locally](https://www.tinytapeout.com/guides/local-hardening/)
+## Repository layout
 
-## What next?
+| Path | Contents |
+|---|---|
+| `src/` | RTL: `cham_core.v`, `cham_engine.v`, `cham_imem.v` (SRAM macro wrapper) |
+| `model/` | `asm.py` assembler, `sim.py` cycle-accurate golden model, self-tests |
+| `programs/` | protocol programs (assembly) |
+| `verif/` | lockstep testbench (cocotb); `sram_model/` IHP SRAM behavioral model (Apache-2.0, IHP PDK Authors) |
+| `docs/` | `spec.md` specification |
 
-- [Submit your design to the next shuttle](https://app.tinytapeout.com/).
-- Edit [this README](README.md) and explain your design, how it works, and how to test it.
-- Share your project on your social network of choice:
-  - LinkedIn [#tinytapeout](https://www.linkedin.com/search/results/content/?keywords=%23tinytapeout) [@TinyTapeout](https://www.linkedin.com/company/100708654/)
-  - Mastodon [#tinytapeout](https://chaos.social/tags/tinytapeout) [@matthewvenn](https://chaos.social/@matthewvenn)
-  - X (formerly Twitter) [#tinytapeout](https://twitter.com/hashtag/tinytapeout) [@tinytapeout](https://twitter.com/tinytapeout)
-  - Bluesky [@tinytapeout.com](https://bsky.app/profile/tinytapeout.com)
+## Credits
+
+- IHP SG13G2 open PDK: SRAM macro and its behavioral model (Apache-2.0).
+- Built with the [Tiny Tapeout](https://tinytapeout.com) IHP template and LibreLane flow.
+
+Author: Hashin Israq - Apache-2.0.

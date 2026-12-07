@@ -1,0 +1,324 @@
+"""Lockstep verification: cham_core RTL (with the IHP SRAM model) vs model/sim.py,
+compared every clock cycle: pins, FLAGS, host read data, and per engine PC, X, Y, OSR,
+ISR, shift counts, delay, CRC and FIFO levels.
+
+Run:  cd verif && make
+      make TESTCASE=test_random_lockstep SEEDS=50 CYCLES=4000
+"""
+import os
+import random
+import sys
+
+import cocotb
+from cocotb.clock import Clock
+from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "model"))
+from asm import assemble                                    # noqa: E402
+from sim import (Chip, CFG_FIELDS, N_CFG_REGS, IMEM_DEPTH, WR_IMEM, WR_CFG,  # noqa: E402
+                 WR_TXF, RD_RXF, RD_STATUS, CTRL, EXEC, STEP, RD_DBG)
+
+N = int(os.environ.get("N", "3"))
+PROG_DIR = os.path.join(HERE, "..", "programs")
+READS = (RD_RXF, RD_STATUS, RD_DBG)
+DBGW = 256
+
+# dbg port layout (see cham_engine.v)
+DBG_FIELDS = [("pc", 0, 9), ("x", 9, 32), ("y", 41, 32), ("osr", 73, 32), ("isr", 105, 32),
+              ("osr_cnt", 137, 6), ("isr_cnt", 143, 6), ("delay", 149, 5), ("crc", 154, 32),
+              ("crc_on", 186, 1), ("tx_cnt", 187, 3), ("rx_cnt", 190, 3), ("crc_val", 193, 32)]
+
+
+def model_fields(e):
+    return {"pc": e.pc, "x": e.x, "y": e.y, "osr": e.osr, "isr": e.isr,
+            "osr_cnt": e.osr_cnt, "isr_cnt": e.isr_cnt, "delay": e.delay, "crc": e.crc,
+            "crc_on": int(e.crc_on), "tx_cnt": len(e.txf), "rx_cnt": len(e.rxf),
+            "crc_val": e.crc_value()}
+
+
+def prog(name):
+    with open(os.path.join(PROG_DIR, name)) as fh:
+        return assemble(fh.read())
+
+
+class Lockstep:
+    def __init__(self, dut):
+        self.dut = dut
+        self.model = Chip(N)
+        self.ncycles = 0
+        self.clk_started = False
+        self.idle = (0, 0)
+
+    async def reset(self, clear_imem=True):
+        d = self.dut
+        if not self.clk_started:
+            cocotb.start_soon(Clock(d.clk, 10, "ns").start())
+            self.clk_started = True
+        for sig in (d.h_valid, d.h_cmd, d.h_eng, d.h_addr, d.h_data, d.pin_in_lo, d.uio_in):
+            sig.value = 0
+        d.rst_n.value = 0
+        for _ in range(3):
+            await RisingEdge(d.clk)
+        await FallingEdge(d.clk)
+        d.rst_n.value = 1
+        self.model = Chip(N)
+        if clear_imem:
+            # the SRAM has no reset: give every word a defined value (the model's 0)
+            for e in range(N):
+                for i in range(IMEM_DEPTH):
+                    await self.cycle((WR_IMEM, e, i, 0))
+
+    async def cycle(self, op=None, pins_lo=None, uio=None):
+        d = self.dut
+        pins_lo = self.idle[0] if pins_lo is None else pins_lo
+        uio = self.idle[1] if uio is None else uio
+        d.pin_in_lo.value = pins_lo
+        d.uio_in.value = uio
+        if op is None:
+            d.h_valid.value = 0
+        else:
+            cmd, eng, addr, data = op
+            d.h_valid.value, d.h_cmd.value, d.h_eng.value = 1, cmd, eng
+            d.h_addr.value, d.h_data.value = addr, data
+        await Timer(1, "ns")
+        rtl_rd = int(d.h_rdata.value) if op is not None and op[0] in READS else None
+
+        await RisingEdge(d.clk)
+        (m_uo, m_uio, m_oe), m_rd = self.model.cycle(pins_lo << 3, uio, op)
+        await ReadOnly()
+        self.ncycles += 1
+        errs = []
+        if rtl_rd is not None and rtl_rd != m_rd:
+            errs.append(f"host read {op}: rtl={rtl_rd:#x} model={m_rd:#x}")
+        got = (int(d.uo_pins.value), int(d.uio_out.value), int(d.uio_oe.value))
+        if got != (m_uo, m_uio, m_oe):
+            errs.append(f"pins rtl(uo,uio,oe)={[hex(v) for v in got]} "
+                        f"model={[hex(v) for v in (m_uo, m_uio, m_oe)]}")
+        if int(d.flags.value) != self.model.flags_q:
+            errs.append(f"flags rtl={int(d.flags.value):#04x} model={self.model.flags_q:#04x}")
+        dbg = int(d.dbg_flat.value)
+        for i, e in enumerate(self.model.eng):
+            word = (dbg >> (DBGW * i)) & ((1 << DBGW) - 1)
+            mf = model_fields(e)
+            for name, lsb, w in DBG_FIELDS:
+                rv = (word >> lsb) & ((1 << w) - 1)
+                if rv != mf[name]:
+                    errs.append(f"eng{i}.{name}: rtl={rv:#x} model={mf[name]:#x}")
+        if errs:
+            raise AssertionError(f"lockstep mismatch at cycle {self.ncycles} (op={op}):\n  "
+                                 + "\n  ".join(errs))
+        await FallingEdge(d.clk)
+        return got, rtl_rd
+
+    async def load(self, eng, p, base=0, **fields):
+        for i, w in enumerate(p.words):
+            await self.cycle((WR_IMEM, eng, base + i, w))
+        fields = dict(wrap_bottom=p.wrap_bottom + base, wrap_top=p.wrap_top + base,
+                      side_count=p.side_count, side_pindir=p.side_pindir, **fields)
+        regs = list(self.model.eng[eng].regs)
+        for name, v in fields.items():
+            r, lsb, w = CFG_FIELDS[name]
+            regs[r] = (regs[r] & ~(((1 << w) - 1) << lsb)) | ((v & ((1 << w) - 1)) << lsb)
+        for r, v in enumerate(regs):
+            if v != self.model.eng[eng].regs[r]:
+                await self.cycle((WR_CFG, eng, r, v))
+
+    async def ctrl(self, enable_mask, restart_mask=0):
+        await self.cycle((CTRL, 0, 0, (restart_mask << 4) | enable_mask))
+
+
+def uart_decode(samples, period):
+    out, i, n = [], 0, len(samples)
+    while i < n and samples[i] == 0:
+        i += 1
+    while True:
+        while i < n and samples[i] == 1:
+            i += 1
+        if i >= n:
+            break
+        mid = i + period // 2
+        if mid + period * 9 >= n:
+            break
+        assert samples[mid] == 0
+        b = sum(samples[mid + period * (k + 1)] << k for k in range(8))
+        assert samples[mid + period * 9] == 1, "framing error"
+        out.append(b)
+        i = mid + period * 9
+    return out
+
+
+# ============================== directed tests ==============================
+@cocotb.test()
+async def test_uart_tx_v1_program(dut):
+    """A v1 program (uart_tx.asm) reassembled for the 32-bit ISA runs unchanged."""
+    ls = Lockstep(dut)
+    await ls.reset()
+    TX, DIV = 5, 4
+    await ls.load(0, prog("uart_tx.asm"), clkdiv_int=DIV, out_base=TX, out_count=1,
+                  side_base=TX, out_shr=1)
+    await ls.ctrl(0b001, 0b001)
+    data, pending, samples = [0x55, 0xA3, 0x00, 0xFF, 0x0F], [0x55, 0xA3, 0x00, 0xFF, 0x0F], []
+    for _ in range(2500):
+        op = None
+        if pending and len(ls.model.eng[0].txf) < 4:
+            op = (WR_TXF, 0, 0, pending.pop(0))
+        (uo, _, _), _ = await ls.cycle(op)
+        samples.append(uo & 1)
+    assert uart_decode(samples, DIV * 8) == data
+
+
+LONG_SRC = """
+; a program longer than 32 instructions that lives at the top of the 512-word memory:
+; counts with 32-bit X/Y, uses 16-bit SET immediates, 32-bit OUT and long delays
+    set   x, 40000
+    set   y, 3
+    mov   osr, ~null
+far:
+    out   pins, 32      [31]
+    jmp   x--, near
+    jmp   done
+near:
+""" + "\n".join("    set   pins, %d [%d]" % (k * 977 & 0xFFFF, k % 32) for k in range(40)) + """
+    jmp   y--, far
+    set   y, 3
+    jmp   far
+done:
+    irq
+    jmp   done
+"""
+
+
+@cocotb.test()
+async def test_long_program_high_addresses(dut):
+    """A 50-instruction program at address 440..: jumps above 32, wrap, 32-bit counters."""
+    ls = Lockstep(dut)
+    await ls.reset()
+    p = assemble(LONG_SRC)
+    assert len(p.words) > 32
+    base = 440
+    # jump targets are absolute: relocate by rewriting the JMP address field
+    words = [(w + base) if (w >> 29) == 0 else w for w in p.words]
+    for i, w in enumerate(words):
+        await ls.cycle((WR_IMEM, 0, base + i, w))
+    await ls.cycle((WR_CFG, 0, 1, (5 << 15) | (16 << 20) | 5 | (20 << 5)))  # set/out pins uo0..
+    await ls.cycle((WR_CFG, 0, 3, (base + len(words) - 1) << 9 | base))
+    await ls.cycle((EXEC, 0, 0, 0 << 29 | base))                           # jmp base
+    await ls.ctrl(0b001)
+    for _ in range(4000):
+        await ls.cycle()
+    assert ls.model.eng[0].pc >= base
+
+
+@cocotb.test()
+async def test_imem_host_write_rules(dut):
+    """Host writes while enabled are ignored; a write to the current PC while disabled
+    is seen by the next STEP (SRAM write-through); EXEC jumps then STEP."""
+    ls = Lockstep(dut)
+    await ls.reset()
+    a = assemble("set pins, 1\nset pins, 2\nset pins, 3\njmp 0")
+    await ls.load(0, a, set_base=5, set_count=2)
+    await ls.ctrl(0b001, 0b001)
+    for i in range(40):
+        await ls.cycle((WR_IMEM, 0, i % 4, 0xFFFFFFFF) if i % 3 == 0 else None)
+    await ls.ctrl(0b000)
+    pc = ls.model.eng[0].pc
+    await ls.cycle((WR_IMEM, 0, pc, assemble("set pins, 0").words[0]))
+    await ls.cycle((STEP, 0, 0, 0))
+    pc = ls.model.eng[0].pc
+    await ls.cycle((WR_IMEM, 0, (pc + 7) % 512, 0xFFFFFFFF))   # not the PC: output keeps imem[pc]
+    await ls.cycle((STEP, 0, 0, 0))
+    await ls.cycle((WR_IMEM, 0, 100, assemble("set pins, 3").words[0]))
+    await ls.cycle((EXEC, 0, 0, assemble("jmp 100").words[0]))
+    await ls.cycle((STEP, 0, 0, 0))
+    await ls.cycle((STEP, 0, 0, 0))
+    for _ in range(5):
+        await ls.cycle()
+
+
+@cocotb.test()
+async def test_crc32_ethernet(dut):
+    """CRC-32 (IEEE 802.3) of '123456789' computed by the engine: check value 0xCBF43926."""
+    ls = Lockstep(dut)
+    await ls.reset()
+    p = assemble("crc reset\ncrc on\n.wrap_target\nout null, 8\n.wrap")
+    await ls.load(0, p, out_shr=1, autopull=1, pull_thresh=8, crc_poly=0x04C11DB7,
+                  crc_init=0xFFFFFFFF, crc_width=32)
+    await ls.ctrl(0b001, 0b001)
+    todo = list(b"123456789")
+    for _ in range(200):
+        op = None
+        if todo and len(ls.model.eng[0].txf) < 4:
+            op = (WR_TXF, 0, 0, todo.pop(0))
+        await ls.cycle(op)
+    _, crc = await ls.cycle((RD_DBG, 0, 5, 0))
+    rev = int(f"{crc:032b}"[::-1], 2) ^ 0xFFFFFFFF
+    assert rev == 0xCBF43926, hex(rev)
+
+
+# ============================== random ==============================
+def rand_word(rng, lc_heavy):
+    w = rng.getrandbits(32)
+    if lc_heavy:
+        r = rng.random()
+        sd = w & 0x1FF00000
+        if r < 0.25:
+            return (3 << 29) | sd | 0x1                        # out pins, 1
+        if r < 0.50:
+            return (2 << 29) | sd | 0x1                        # in pins, 1
+        if r < 0.55:
+            return (7 << 29) | sd | (6 << 16) | rng.getrandbits(1)   # lc reset 0|1
+    if rng.random() < 0.3:                                     # mostly small counts
+        w = (w & ~0x3F) | rng.choice([1, 2, 3, 4, 7, 8, 16, 31, 32, 0])
+    return w
+
+
+@cocotb.test()
+async def test_random_lockstep(dut):
+    """Random programs over all 512 words + random config + random pins + random host
+    traffic on all engines; RTL and model must agree on every cycle."""
+    seeds = int(os.environ.get("SEEDS", "6"))
+    cycles = int(os.environ.get("CYCLES", "3000"))
+    ls = Lockstep(dut)
+    for seed in range(seeds):
+        rng = random.Random(seed)
+        await ls.reset(clear_imem=False)
+        lc_heavy = seed % 2 == 1
+        for e in range(N):
+            for i in range(IMEM_DEPTH):
+                await ls.cycle((WR_IMEM, e, i, rand_word(rng, lc_heavy)))
+            for r in range(N_CFG_REGS):
+                v = rng.getrandbits(32)
+                if r == 0:
+                    v = rng.choice([1, 1, 2, 3])
+                await ls.cycle((WR_CFG, e, r, v))
+        await ls.ctrl(rng.getrandbits(N), (1 << N) - 1)
+        pins_lo = uio = 0
+        for _ in range(cycles):
+            if rng.random() < 0.3:
+                pins_lo = rng.getrandbits(5)
+            if rng.random() < 0.3:
+                uio = rng.getrandbits(8)
+            op = None
+            r = rng.random()
+            e = rng.randrange(N) if rng.random() < 0.95 else rng.randrange(N, 16)
+            if r < 0.20:
+                op = (WR_TXF, e, 0, rng.getrandbits(32))
+            elif r < 0.35:
+                op = (RD_RXF, e, 0, 0)
+            elif r < 0.40:
+                op = (RD_DBG, e, rng.randrange(8), 0)
+            elif r < 0.42:
+                op = (RD_STATUS, 0, 0, 0)
+            elif r < 0.43:
+                reg = rng.randrange(N_CFG_REGS + 1)
+                op = (WR_CFG, e, reg, rng.choice([1, 2]) if reg == 0 else rng.getrandbits(32))
+            elif r < 0.45:
+                op = (WR_IMEM, e, rng.randrange(IMEM_DEPTH), rand_word(rng, lc_heavy))
+            elif r < 0.455:
+                op = (CTRL, 0, 0, (rng.getrandbits(N) << 4) | rng.getrandbits(N))
+            elif r < 0.48 and (e >= N or not ls.model.eng[e].enabled):
+                op = (STEP, e, 0, 0) if rng.random() < 0.5 else (EXEC, e, 0, rand_word(rng, lc_heavy))
+            await ls.cycle(op, pins_lo, uio)
+        dut._log.info(f"seed {seed}: {cycles} cycles ok")
+    dut._log.info(f"random lockstep: {seeds} seeds, {ls.ncycles} cycles total, 0 mismatches")
