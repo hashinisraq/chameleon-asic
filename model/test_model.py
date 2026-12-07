@@ -13,12 +13,12 @@ PROG = os.path.join(HERE, "..", "programs")
 def test_encoding():
     w = assemble(".side_set 1\npull block side 1 [7]").words[0]
     assert w == (4 << 29) | (7 << 24) | (1 << 23) | (1 << 20) | (1 << 19) | (1 << 17), hex(w)
-    assert assemble("jmp x--, 300\n" + "nop\n" * 300).words[0] == (2 << 16) | 300
+    assert assemble("jmp x--, 200\n" + "nop\n" * 200).words[0] == (2 << 16) | 200
     assert assemble("set x, 65535").words[0] == (6 << 29) | (1 << 16) | 0xFFFF
     assert assemble("in pins, 32").words[0] == (2 << 29)          # 32 encodes as 0
-    for bad in ("set x, 65536", "in pins, 33", "nop [32]", "jmp 512"):
+    for bad in ("set x, 65536", "in pins, 33", "nop [32]", "jmp 256"):
         try:
-            assemble(bad + ("\nnop" * 600 if "jmp" in bad else ""))
+            assemble(bad + ("\nnop" * 200 if "jmp" in bad else ""))
             raise AssertionError("accepted: " + bad)
         except AsmError:
             pass

@@ -1,4 +1,4 @@
-"""Assembler for the Chameleon ISA (docs/spec.md): 32-bit instructions, 512 words.
+"""Assembler for the Chameleon ISA (docs/spec.md): 32-bit instructions, 256 words per engine.
 
 Syntax (case-insensitive, ';' starts a comment):
     .side_set <n> [opt] [pindirs]     n = 0..3
@@ -28,7 +28,7 @@ SET_DST = {"pins": 0, "x": 1, "y": 2, "pindirs": 4}
 SYS_SUB = {("flag", "set"): 0, ("flag", "clr"): 1, ("crc", "reset"): 2,
            ("crc", "on"): 3, ("crc", "off"): 4, ("irq",): 5, ("lc", "reset"): 6}
 
-IMEM_DEPTH = 512
+IMEM_DEPTH = 256
 
 
 class AsmError(Exception):

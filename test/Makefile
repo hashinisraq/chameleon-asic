@@ -37,7 +37,7 @@ endif
 
 # Behavioural model of the IHP SRAM macro (RTL and gate level simulation). SIM also skips
 # the macro's blackbox declaration in src/sram_bb.v.
-SRAM_MODEL = $(PWD)/sram_model/RM_IHPSG13_1P_512x32_c2_bm_bist.v \
+SRAM_MODEL = $(PWD)/sram_model/RM_IHPSG13_1P_256x32_c2_bm_bist.v \
              $(PWD)/sram_model/RM_IHPSG13_1P_core_behavioral_bm_bist.v
 VERILOG_SOURCES += $(SRAM_MODEL)
 COMPILE_ARGS    += -DSIM -DFUNCTIONAL -g2012

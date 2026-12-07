@@ -2,7 +2,7 @@
  * Copyright (c) 2026 Hashin Israq
  * SPDX-License-Identifier: Apache-2.0
  *
- * Chameleon: programmable protocol engine. 3 pin engines, each with a 512 x 32 IHP SRAM
+ * Chameleon: programmable protocol engine. 3 pin engines, each with a 256 x 32 IHP SRAM
  * program memory, and a host SPI target with bursts.
  * Pinout:
  *   ui[0]  HOST_SCK    ui[1] HOST_CS_N   ui[2] HOST_MOSI   uo[7] HOST_MISO

@@ -3,7 +3,7 @@
 One call to Chip.step() == one rising edge of clk. The RTL must match this model cycle
 for cycle (pins, PC, X, Y, OSR, ISR, FIFOs, CRC, FLAGS).
 
-The instruction memory is an SRAM macro in the RTL (read address = next PC, so the
+The instruction memory (256 x 32 per engine) is an SRAM macro in the RTL (read address = next PC, so the
 instruction at PC is ready in the cycle it executes). That is invisible here: the model
 reads imem[pc] directly, and the lockstep test proves the two agree.
 
@@ -28,7 +28,7 @@ W = 32
 MASK = (1 << W) - 1
 NPINS = 20
 FIFO_DEPTH = 4
-IMEM_DEPTH = 512
+IMEM_DEPTH = 256
 PC_MASK = IMEM_DEPTH - 1
 
 # Host commands
@@ -245,8 +245,8 @@ class Engine:
         self.delay = delay
         if next_pc is not None:
             self.pc = next_pc
-        elif self.pc == self.f("wrap_top"):
-            self.pc = self.f("wrap_bottom")
+        elif self.pc == self.f("wrap_top") & PC_MASK:
+            self.pc = self.f("wrap_bottom") & PC_MASK
         else:
             self.pc = (self.pc + 1) & PC_MASK
 
@@ -255,7 +255,7 @@ class Engine:
         """Returns (stalled, next_pc or None)."""
         chip = self.chip
         if op == 0:                                            # JMP
-            cond, addr = (args >> 16) & 15, args & PC_MASK
+            cond, addr = (args >> 16) & 15, args & PC_MASK      # 9-bit field, 8 bits used
             take = [True, self.x == 0, self.x != 0, self.y == 0, self.y != 0,
                     self.x != self.y, self.jmp_pin_cond(),
                     self.osr_cnt < self.pull_thresh
@@ -424,7 +424,7 @@ class Engine:
     def lc_error(self):
         self.irq = True
         self.isr, self.isr_cnt = 0, 0
-        return False, self.f("wrap_bottom")
+        return False, self.f("wrap_bottom") & PC_MASK
 
     def lc_in(self):
         mode = self.f("linecode")

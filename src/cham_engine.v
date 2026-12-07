@@ -5,7 +5,7 @@
  * cham_engine: one Chameleon pin engine (docs/spec.md). Cycle-exact implementation of
  * model/sim.py class Engine.
  *
- * Instruction fetch from an SRAM macro (cham_imem, 512 x 32): the macro registers its
+ * Instruction fetch from an SRAM macro (cham_imem, 256 x 32): the macro registers its
  * read address, so the address presented in a cycle is the PC the engine will have in
  * the NEXT cycle (n_pc). The SRAM output then always holds imem[pc], and an instruction
  * executes in the cycle its PC is current, exactly as in the model.
@@ -196,8 +196,8 @@ module cham_engine (
   wire       autopush    = r2[11];
   wire [5:0] pull_t      = (r2[16:12] == 5'd0) ? 6'd32 : {1'b0, r2[16:12]};
   wire [5:0] push_t      = (r2[21:17] == 5'd0) ? 6'd32 : {1'b0, r2[21:17]};
-  wire [8:0] wrap_bottom = r3[8:0];
-  wire [8:0] wrap_top    = r3[17:9];
+  wire [7:0] wrap_bottom = r3[7:0];     // 9-bit fields, 8 bits used (256 words)
+  wire [7:0] wrap_top    = r3[16:9];
   wire [31:0] crc_poly   = r4;
   wire [31:0] crc_init   = r5;
   wire [5:0] crc_w       = nbits(r6[5:0]);
@@ -231,7 +231,7 @@ module cham_engine (
   // ------------------------------------------------------------------
   // engine state
   // ------------------------------------------------------------------
-  reg [8:0]  pc;
+  reg [7:0]  pc;
   reg [31:0] x, y, osr, isr, crc;
   reg [5:0]  osr_cnt, isr_cnt;
   reg [4:0]  delay;
@@ -257,10 +257,10 @@ module cham_engine (
   // instruction memory: SRAM macro, read address = next PC
   // ------------------------------------------------------------------
   wire [31:0] imem_dout;
-  reg  [8:0]  n_pc;
+  reg  [7:0]  n_pc;
   wire        host_wr  = imem_we && !en;
-  wire        sram_ren = !host_wr || (imem_addr == pc);   // write-through keeps imem[pc]
-  wire [8:0]  sram_addr = host_wr ? imem_addr : ((!rst_n || restart) ? 9'd0 : n_pc);
+  wire        sram_ren = !host_wr || (imem_addr[7:0] == pc);   // write-through keeps imem[pc]
+  wire [7:0]  sram_addr = host_wr ? imem_addr[7:0] : ((!rst_n || restart) ? 8'd0 : n_pc);
 
   cham_imem u_imem (
     .clk   (clk),
@@ -302,7 +302,7 @@ module cham_engine (
   reg [5:0]  n, nb;
   reg [2:0]  sv;
   reg        side_en, stall, take, will_push, feed;
-  reg [8:0]  jaddr;
+  reg [7:0]  jaddr;
   reg [31:0] v, data, osr_src, strm, m;
   reg [5:0]  cnt_src;
   reg [39:0] dr;
@@ -318,7 +318,7 @@ module cham_engine (
     n_out_val = out_val; n_out_own = out_own; n_oe_val = oe_val; n_oe_own = oe_own;
     tx_pop = 1'b0; rx_push = 1'b0; rx_push_data = 32'h0;
     flag_we = 1'b0; flag_idx = 3'd0; flag_val = 1'b0;
-    stall = 1'b0; take = 1'b0; jaddr = 9'd0; feed = 1'b0; strm = 32'h0; nb = 6'd0;
+    stall = 1'b0; take = 1'b0; jaddr = 8'd0; feed = 1'b0; strm = 32'h0; nb = 6'd0;
     ed_valid = 1'b0; ed_dirs = 1'b0; ed_base = 5'd0; ed_cnt = 5'd0; ed_val = 20'h0;
     v = 32'h0; data = 32'h0; osr_src = osr; cnt_src = osr_cnt; m = 32'h0;
     will_push = 1'b0; dr = 40'h0;
@@ -367,7 +367,7 @@ module cham_engine (
           if (sel[3]) take = 1'b0;                          // reserved conditions
           if (sel == 4'd2) n_x = x - 32'h1;
           if (sel == 4'd4) n_y = y - 32'h1;
-          jaddr = args[8:0];
+          jaddr = args[7:0];
         end
 
         // ---------------- WAIT ----------------
@@ -495,7 +495,7 @@ module cham_engine (
               4'd1: n_x = data;
               4'd2: n_y = data;
               4'd4: begin ed_valid = 1'b1; ed_dirs = 1'b1; ed_base = out_base; ed_cnt = out_count; ed_val = data[19:0]; end
-              4'd5: begin take = 1'b1; jaddr = data[8:0]; end
+              4'd5: begin take = 1'b1; jaddr = data[7:0]; end
               4'd6: begin n_isr = data; n_isr_cnt = n; end
               default: ;
             endcase
@@ -554,7 +554,7 @@ module cham_engine (
             4'd2: n_y = v;
             4'd3: begin ed_valid = 1'b1; ed_dirs = 1'b1; ed_base = out_base; ed_cnt = out_count; ed_val = v[19:0]; end
             4'd4: n_crc = (v & crc_mask) << crc_sh;
-            4'd5: begin take = 1'b1; jaddr = v[8:0]; end
+            4'd5: begin take = 1'b1; jaddr = v[7:0]; end
             4'd6: begin n_isr = v; n_isr_cnt = 6'd0; end
             4'd7: begin n_osr = v; n_osr_cnt = 6'd0; end
             default: ;
@@ -617,7 +617,7 @@ module cham_engine (
         if (take)               n_pc = jaddr;
         else if (exec_valid)    n_pc = pc;
         else if (pc == wrap_top) n_pc = wrap_bottom;
-        else                    n_pc = pc + 9'd1;
+        else                    n_pc = pc + 8'd1;
       end
     end
   end
@@ -638,7 +638,7 @@ module cham_engine (
 
   always @(posedge clk) begin
     if (!rst_n || restart) begin
-      pc <= 9'd0; x <= 32'h0; y <= 32'h0;
+      pc <= 8'd0; x <= 32'h0; y <= 32'h0;
       osr <= 32'h0; osr_cnt <= 6'd32; isr <= 32'h0; isr_cnt <= 6'd0;
       delay <= 5'd0; acc <= 25'd0; crc <= 32'h0; crc_on <= 1'b0; irq <= 1'b0;
       pend_v <= 1'b0; pend_strm <= 8'h0; pend_nb <= 4'd0;
@@ -665,12 +665,13 @@ module cham_engine (
   end
 
   // unused config bits (spare for future features)
-  wire _unused = &{1'b0, r0[31:24], r1[31:30], r2[31:22], r3[31:18], r6[31:7], r7[31:8], strm[31:8]};
+  wire _unused = &{1'b0, r0[31:24], r1[31:30], r2[31:22], r3[31:17], r3[8], r6[31:7], r7[31:8], strm[31:8],
+                   imem_addr[8]};
 
   // host read ports (explicit muxes: simulators re-evaluate a function call only when its
   // arguments change, not when the registers it reads do)
   wire [31:0] dbg_r [0:7];
-  assign dbg_r[0] = {23'h0, pc};
+  assign dbg_r[0] = {24'h0, pc};
   assign dbg_r[1] = x;
   assign dbg_r[2] = y;
   assign dbg_r[3] = osr;
@@ -683,6 +684,6 @@ module cham_engine (
 
   // debug / lockstep observation port
   assign dbg = {31'h0, crc_val, rx_cnt, tx_cnt, crc_on, crc, delay, isr_cnt, osr_cnt,
-                isr, osr, y, x, pc};
+                isr, osr, y, x, 1'b0, pc};
 
 endmodule

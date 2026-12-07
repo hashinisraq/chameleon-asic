@@ -170,7 +170,7 @@ async def test_uart_tx_v1_program(dut):
 
 
 LONG_SRC = """
-; a program longer than 32 instructions that lives at the top of the 512-word memory:
+; a program longer than 32 instructions that lives near the top of the 256-word memory:
 ; counts with 32-bit X/Y, uses 16-bit SET immediates, 32-bit OUT and long delays
     set   x, 40000
     set   y, 3
@@ -192,12 +192,12 @@ done:
 
 @cocotb.test()
 async def test_long_program_high_addresses(dut):
-    """A 50-instruction program at address 440..: jumps above 32, wrap, 32-bit counters."""
+    """A 50-instruction program at address 200..: jumps above 32, wrap, 32-bit counters."""
     ls = Lockstep(dut)
     await ls.reset()
     p = assemble(LONG_SRC)
     assert len(p.words) > 32
-    base = 440
+    base = 200
     # jump targets are absolute: relocate by rewriting the JMP address field
     words = [(w + base) if (w >> 29) == 0 else w for w in p.words]
     for i, w in enumerate(words):
@@ -227,7 +227,7 @@ async def test_imem_host_write_rules(dut):
     await ls.cycle((WR_IMEM, 0, pc, assemble("set pins, 0").words[0]))
     await ls.cycle((STEP, 0, 0, 0))
     pc = ls.model.eng[0].pc
-    await ls.cycle((WR_IMEM, 0, (pc + 7) % 512, 0xFFFFFFFF))   # not the PC: output keeps imem[pc]
+    await ls.cycle((WR_IMEM, 0, (pc + 7) % IMEM_DEPTH, 0xFFFFFFFF))   # not the PC: output keeps imem[pc]
     await ls.cycle((STEP, 0, 0, 0))
     await ls.cycle((WR_IMEM, 0, 100, assemble("set pins, 3").words[0]))
     await ls.cycle((EXEC, 0, 0, assemble("jmp 100").words[0]))
@@ -276,7 +276,7 @@ def rand_word(rng, lc_heavy):
 
 @cocotb.test()
 async def test_random_lockstep(dut):
-    """Random programs over all 512 words + random config + random pins + random host
+    """Random programs over all 256 words + random config + random pins + random host
     traffic on all engines; RTL and model must agree on every cycle."""
     seeds = int(os.environ.get("SEEDS", "6"))
     cycles = int(os.environ.get("CYCLES", "3000"))

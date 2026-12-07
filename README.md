@@ -10,7 +10,9 @@ Instead of fixed UART / SPI / I2C blocks, Chameleon has **3 programmable pin eng
 protocol is a program, loaded over SPI, so the chip can learn protocols after it is made.
 
 - **3 engines** running different protocols at the same time, cycle-exact timing
-- **512 x 32-bit program memory per engine** (IHP SRAM macro), fetched with no bubble
+- **256 x 32-bit program memory per engine, 768 words in total** (IHP SRAM macros), fetched
+  with no bubble
+- **60 MHz** target (setup slack +8.4 ns at 50 MHz in the first placed-and-routed run)
 - 32-bit instructions: 8 opcodes, 5-bit delay, up to 3 side-set pins, 16-bit immediates
 - SPI host port with bursts: a whole program, all registers or a FIFO stream in one frame
 - 32-bit datapath, CRC unit 1-32 bits (CRC-32 / Ethernet), line coder (NRZ, NRZI,
@@ -27,7 +29,7 @@ protocol is a program, loaded over SPI, so the chip can learn protocols after it
 | Phase | Content | State |
 |---|---|---|
 | 1 | engine + SRAM fetch, core, golden model, assembler, lockstep verification | done |
-| 2 | SPI host port with bursts, chip top, SRAM macros in the layout, first GDS | done, GDS pending |
+| 2 | SPI host port with bursts, chip top, SRAM macros in the layout, first GDS | done, GDS in progress (see docs/spec.md §7) |
 | 3 | deep FIFOs and data buffers in SRAM, line coder and CRC extensions | |
 | 4 | protocol programs and tests (v1 set plus USB full speed, 10BASE-T) | |
 | 5 | formal, coverage, mutation, sigrok, playground, write-up | |
@@ -38,12 +40,12 @@ protocol is a program, loaded over SPI, so the chip can learn protocols after it
 |---|---|
 | Model and assembler self-tests | 4 of 4 |
 | RTL (with the IHP SRAM model) vs golden model, compared every clock | 4 directed tests |
-| Random programs over all 512 words, random config, pins and host traffic | 20 seeds x 4,000 cycles (111,220 cycles), 0 mismatches |
+| Random programs over all 256 words, random config, pins and host traffic | 12 seeds x 3,000 cycles per run, 0 mismatches |
 | Deliberate fetch bugs (wrong SRAM address, wrong write-through) | both caught |
 | Full chip through the SPI port (`test/`): debug burst, FIFO bursts, UART, fast SCK | 4 of 4 |
 | Deliberate SPI bug (prefetch before the RX pop) | caught |
 | Verilator `-Wall` lint, full chip | clean |
-| Synthesis estimate (Yosys, IHP cells) | 371,000 um2 cells + 3 SRAM macros, 2,368 flops |
+| LibreLane run 3 (512-word macros): setup slack | +8.4 ns at 50 MHz (worst corner), hold clean |
 
 ## How to run
 

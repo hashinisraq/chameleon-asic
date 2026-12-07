@@ -5,7 +5,7 @@ This file is used to generate the project datasheet.
 ## How it works
 
 Chameleon is a reprogrammable protocol engine. Instead of fixed UART / SPI / I2C blocks it
-has **3 programmable pin engines**. A protocol is a small program (up to 512 32-bit
+has **3 programmable pin engines**. A protocol is a small program (up to 256 32-bit
 instructions per engine, stored in an IHP SRAM macro) plus a few configuration registers.
 A host loads them over SPI; each engine then drives and samples its pins with cycle-exact
 timing, all three at the same time.

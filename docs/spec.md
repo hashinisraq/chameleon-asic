@@ -14,13 +14,13 @@ in SRAM and the protocol set follow.
 
 | | v1 | Chameleon |
 |---|---|---|
-| Program memory | 32 x 16 bit per engine, flip-flops | **512 x 32 bit per engine, IHP SRAM macro** |
+| Program memory | 32 x 16 bit per engine, flip-flops | **256 x 32 bit per engine (768 words in total), IHP SRAM macro** |
 | Instruction | 16 bit, side-set shares the delay field | **32 bit: 5-bit delay always, 3 side-set pins, 20-bit argument** |
 | Datapath (X, Y, OSR, ISR, FIFO words) | 16 bit | **32 bit** |
 | CRC unit | 1-16 bit | **1-32 bit** (CRC-32 / Ethernet FCS) |
 | SET immediate | 5 bit | **16 bit** |
 | Shift count | 1-16 | **1-32** |
-| Jump range | 32 words | **512 words** |
+| Jump range | 32 words | **256 words** (9-bit field, for a future larger memory) |
 | v1 programs | | **reassemble unchanged** (see §8) |
 
 ## 2. Instruction format
@@ -73,7 +73,7 @@ widened to 32 bits:
 
 ## 4. Instruction memory in SRAM
 
-Each engine has its own `RM_IHPSG13_1P_512x32_c2_bm_bist` (512 x 32, single port,
+Each engine has its own `RM_IHPSG13_1P_256x32_c2_bm_bist` (256 x 32, single port,
 registered read) from the IHP open PDK.
 
 - **Fetch.** The macro registers its address, so the engine presents the PC it will have in
@@ -118,7 +118,7 @@ wins), highest engine owns a contested pin, CRC update pipelined by one clock.
 
 ## 7. Physical design
 
-- 8x4 tiles (1724.16 x 710.64 um). The three 512x32 macros (416.64 x 191.34 um each) sit on
+- 8x4 tiles (1724.16 x 710.64 um). The three 256x32 macros (416.64 x 118.78 um each) sit on
   the bottom edge at x = 3.36, 655.28 and 1284.72 um, flipped (FS) so their pins face the
   logic.
 - The tile's power grid is one layer of vertical Metal4 stripes, the same layer as the
@@ -126,10 +126,10 @@ wins), highest engine owns a contested pin, CRC update pipelined by one clock.
   `Project.ExtendPowerStripes` step (`librelane_plugin_sram_pdn.py`, `odb_stripes.py`, from
   the Tiny Tapeout IHP CMOS5L SRAM example, based on Ken Pettit's design) lays stripes on
   the macro power columns after OpenROAD.GeneratePDN.
-- SRAM clock-to-output from the liberty files: 6.4 ns slow corner, 3.8 ns typical. First
-  sign-off target 50 MHz (CLOCK_PERIOD 20), then tighten towards 60 MHz.
-- Synthesis estimate (Yosys, IHP cells): about 371,000 um2 of standard cells, 2,368 flops,
-  plus the macros (about 239,000 um2). Placement density target 60 %.
+- SRAM clock-to-output from the liberty files: 6.4 ns slow corner, 3.8 ns typical. The first
+  placed-and-routed run reached +8.4 ns worst setup slack at 50 MHz, so the target is now
+  60 MHz (CLOCK_PERIOD 16.667).
+- Macros: 3 x 49,500 um2. Placement density target 60 %.
 - First GDS run (60 % density) failed in global placement (GPL-0302: not enough free area).
   Fix: the CRC unit absorbs at most 8 bits per instruction instead of 32 (its 32-step
   network was 30 % of an engine; every program feeds 1-8 bits per instruction), which
@@ -141,15 +141,21 @@ wins), highest engine owns a contested pin, CRC update pipelined by one clock.
 - Third run (local) still failed in detailed routing. Fix: each engine now selects its own
   host read value (debug register or RX FIFO head) and sends 32 wires to the core,
   instead of its ~230-bit debug bus going to one central mux across the chip.
+- Run 3 metrics: 595,000 um2 of standard cells (523,600 after synthesis, plus 102,000 of
+  buffers) filled 61 % of the free area; routability inflation pushed placement density to
+  81 % and global routing used 91 % of Metal2-Metal4, so detailed routing could not finish.
+  Setup slack +8.4 ns at 50 MHz, hold clean. Fix: 256 x 32 macros (118.78 um tall instead
+  of 191.34, frees about 90,000 um2), synthesis for area (SYNTH_STRATEGY AREA 2), hold
+  margin 0.05 ns, and the clock target raised to 60 MHz since timing has room.
 
 ## 8. Verification
 
 - Golden model `model/sim.py` (cycle accurate), assembler `model/asm.py`, self-tests.
 - Lockstep (`verif/`): the RTL with the IHP SRAM behavioral model against the model,
   compared every clock (pins, flags, host reads, every engine register).
-  - v1 UART program unchanged; 50-instruction program at addresses 440-489 with 32-bit
+  - v1 UART program unchanged; 50-instruction program at addresses 200-249 with 32-bit
     counters; host write rules (write-through at the PC); CRC-32 check value 0xCBF43926.
-  - Random programs over all 512 words, random config, pins and host traffic.
+  - Random programs over all 256 words, random config, pins and host traffic.
 - The tests were checked against deliberate fetch bugs (address = PC instead of next PC;
   write-through on every write): both are caught.
 - Full chip through the SPI port (`test/`, RTL and gate level): debug burst, FIFO bursts
