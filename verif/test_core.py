@@ -384,6 +384,30 @@ async def test_fetch_pipeline(dut):
         for _ in range(3):
             await ls.cycle()
 
+    # EXEC is loaded into the IR and the program instruction restored after it:
+    # back-to-back EXECs, EXEC then STEP, EXEC during a refill, EXEC that jumps
+    await ls.ctrl(0b000)
+    w = lambda src: assemble(src).words[0]
+    await ls.cycle((EXEC, 0, 0, w("set y, 11")))
+    await ls.cycle((EXEC, 0, 0, w("set y, 12")))
+    await ls.cycle((STEP, 0, 0, 0))
+    await ls.cycle((EXEC, 0, 0, w("mov x, y")))
+    await ls.cycle((STEP, 0, 0, 0))
+    await ls.cycle((EXEC, 0, 0, w("jmp 30")))               # PC = 30 (old word: jmp 0)
+    for _ in range(3):
+        await ls.cycle()
+    await ls.cycle((WR_IMEM, 0, 30, w("set y, 3")))          # rewrite the word at the PC
+    await ls.cycle()                                         # EMPTY -> LOAD
+    await ls.cycle((EXEC, 0, 0, w("set x, 7")))              # EXEC arrives during LOAD
+    await ls.cycle((STEP, 0, 0, 0))                          # must run the new word
+    await ls.cycle()
+    assert ls.model.eng[0].y == 3 and ls.model.eng[0].x == 7
+    await ls.cycle((EXEC, 0, 0, w("jmp 20")))
+    await ls.cycle((EXEC, 0, 0, w("set y, 9")))
+    for _ in range(2):
+        await ls.cycle((STEP, 0, 0, 0))
+        await ls.cycle()
+
     # fractional divider 1.5 with taken conditional jumps: ticks land in LOAD clocks
     await ls.load(1, assemble(".wrap_target\nset x, 1\nl: jmp x--, l\nset pins, 1\n"
                               "jmp !y, m\nm: set pins, 0\n.wrap"),

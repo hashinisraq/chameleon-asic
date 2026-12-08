@@ -13,7 +13,8 @@
 
   "//": "PL_TARGET_DENSITY_PCT - You can increase this if Global Placement fails with error GPL-0302.",
   "//": "Users have reported that values up to 80 worked well for them.",
-  "PL_TARGET_DENSITY_PCT": 60,
+  "//": "55 % spreads the cells: run 10 (60 %) ended global routing at 83-86 % of Metal2-3.",
+  "PL_TARGET_DENSITY_PCT": 55,
 
   "//": "CLOCK_PERIOD - Increase this in case you are getting setup time violations.",
   "//": "The value is in nanoseconds, so 20ns == 50MHz.",
@@ -72,12 +73,6 @@
   ],
   "PDN_CFG": "dir::pdn_cfg.tcl",
   "EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER": true,
-  "//": "No standard cells beside the macros (left of SRAM 0, between the SRAMs, right of",
-  "//": "SRAM 2, up to the macro top edge y = 122.56; die 1724.16 x 710.64). The SRAM pins are on the top edge, so",
-  "//": "cells there only add nets that must squeeze past the macros (run 9: one net was",
-  "//": "routed through SRAM 1, 284 DRC shorts and the LVS mismatch).",
-  "FP_OBSTRUCTIONS": [[0, 0, 14.6, 122.56], [431.24, 0, 666.52, 122.56],
-                      [1083.16, 0, 1295.96, 122.56], [1712.6, 0, 1724.16, 122.56]],
   "ERROR_ON_PDN_VIOLATIONS": 0,
   "RUN_MAGIC_DRC": 0,
   "ERROR_ON_ILLEGAL_OVERLAPS": 0,

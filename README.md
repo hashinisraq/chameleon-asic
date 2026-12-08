@@ -42,13 +42,14 @@ protocol is a program, loaded over SPI, so the chip can learn protocols after it
 | Model and assembler self-tests | 4 of 4 |
 | RTL (with the IHP SRAM model) vs golden model, compared every clock | 7 directed tests |
 | Random programs over all 256 words, random config (fractional dividers too), pins and host traffic | 12 seeds x 3,000 cycles per run, 0 mismatches |
-| Fetch pipeline: fixed PC trace (jumps, redirects, restart), STEP after IMEM writes, divider 1.5 | pass |
-| Deliberate fetch bugs (no prefetch hit, JMP not predicted, pending issue dropped, write not emptying the pipeline) | all caught |
+| Fetch pipeline: fixed PC trace (jumps, redirects, restart), STEP after IMEM writes, divider 1.5, EXEC through the IR | pass |
+| Deliberate fetch bugs (no prefetch hit, JMP not predicted, pending issue dropped, write not emptying the pipeline, EXEC save / restore) | all caught |
 | Full chip through the SPI port (`test/`): debug burst, FIFO bursts, UART, fast SCK | 4 of 4 |
 | Deliberate SPI bug (prefetch before the RX pop) | caught |
 | Verilator `-Wall` lint, full chip | clean |
 | LibreLane, run 8 (local) | routing 0 DRC errors, LVS clean, 42.5 % standard-cell utilisation |
-| LibreLane, run 9 (local) | slow corner -7.14 ns at 50 MHz (paths start at the SRAM output), one net routed through an SRAM; fixed by timing fix 2 (instruction register, no cells beside the macros) |
+| LibreLane, run 9 (local) | slow corner -7.14 ns at 50 MHz (paths start at the SRAM output), one net routed through an SRAM |
+| LibreLane, run 10 (local, timing fix 2) | slow corner about -1.65 ns before routing; routing overflowed (cell-free boxes beside the SRAMs, removed again) |
 | Jump-condition test (X / Y change, then each JMP condition at once) | pass; a deliberately broken precomputed flag is caught |
 | RX FIFO full + host read + engine push in one cycle | pass; the old same-cycle credit is caught |
 

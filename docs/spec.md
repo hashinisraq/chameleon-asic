@@ -92,6 +92,8 @@ registered read) from the IHP open PDK.
   - After a restart the first instruction issues one clock later (one LOAD clock).
 - **Host writes.** Allowed only while the engine is disabled (ignored otherwise). A write
   empties the fetch pipeline; the IR is reloaded two clocks later (a STEP in between waits).
+- **Host EXEC.** The word goes into the IR for one clock; the program instruction is kept
+  in a save register and put back after it.
 - **Reset.** The SRAM has no reset; the host loads a program before enabling an engine.
 
 ## 5. Host interface
@@ -204,9 +206,15 @@ next instruction is due on the next clock (divider 1 and delay 0); see section 4
   cycle. So the fix is structural. The same run ended with 284 routing DRC shorts (all but
   12 on one net, routed through SRAM 1 at macro height) and an LVS net-count mismatch.
 - Timing fix 2: instruction register with one-ahead SRAM read (section 4), so execute
-  paths start at a flip-flop. Physical: FP_OBSTRUCTIONS keep standard cells out of the
-  columns beside the macros (below y = 122.56; the SRAM pins are on the top edge), and
-  timing-driven global placement (PL_TIMING_DRIVEN).
+  paths start at a flip-flop; timing-driven global placement (PL_TIMING_DRIVEN).
+- Run 10 (timing fix 2, plus FP_OBSTRUCTIONS keeping cells out of the columns beside the
+  macros): estimated slow-corner slack before routing -1.65 ns (from -7.14), but global
+  routing overflowed (Metal2 83 %, Metal3 86 %) and detailed routing stopped (DRT-0218).
+  The obstructions took about 57,000 um2 from placement; removed again, and the density
+  target lowered to 55 % to spread the cells. The worst path before routing started at the
+  EXEC-valid flip-flop (fanout 81, the EXEC / program mux in front of all decode). Fix: a
+  host EXEC word is loaded into the IR itself (the program instruction is saved and
+  restored after it), so the execute logic reads the IR with no mux.
 
 ## 8. Verification
 
@@ -217,12 +225,14 @@ next instruction is due on the next clock (divider 1 and delay 0); see section 4
     counters; host write rules; CRC-32 check value 0xCBF43926.
   - Fetch pipeline: fixed PC trace at divider 1 (unconditional JMP, not-taken and taken
     conditional JMP, JMP reached by a redirect, jump to itself, restart), STEP right after
-    IMEM writes, fractional divider 1.5 with taken jumps. Random tests include fractional
-    dividers.
+    IMEM writes, fractional divider 1.5 with taken jumps, EXEC words through the IR
+    (back to back, then STEP, during a refill after rewriting the word at the PC, a jump).
+    Random tests include fractional dividers.
   - Random programs over all 256 words, random config, pins and host traffic.
 - Deliberate fetch bugs, each caught: no prefetch hit (every jump redirects); unconditional
   JMP not predicted, in FULL or after LOAD; pending issue dropped; IMEM write not emptying
-  the pipeline.
+  the pipeline; program instruction not restored after EXEC, or saved wrongly for back-to-back
+  EXECs or an EXEC during LOAD.
 - Full chip through the SPI port (`test/`, RTL and gate level): debug burst, FIFO bursts
   with an aborted word and reads past the end, UART from a TX burst, SCK at clk/6. A
   deliberate SPI bug (prefetch before the RX pop takes effect) is caught.

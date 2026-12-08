@@ -284,8 +284,8 @@ module cham_engine (
   reg  [1:0]  fst;
   reg  [7:0]  fa;                     // address read at the last edge (SRAM output = imem[fa])
   reg         late;                   // an issue fell due while fst != FULL
-  reg  [31:0] ir, ex_ir;
-  reg  [5:0]  ir_n, ex_n;             // predecoded count field n = nbits(args[5:0])
+  reg  [31:0] ir, sv_ir;              // IR; program instruction saved while a host EXEC runs
+  reg  [5:0]  ir_n, sv_n;             // predecoded count field n = nbits(args[5:0])
   reg         exec_valid;
 
   wire [5:0]  dout_n = nbits(imem_dout[5:0]);
@@ -296,15 +296,18 @@ module cham_engine (
   wire        prog_go   = !exec_valid && ready && (due || late);
   wire        issue     = exec_valid || prog_go;
   wire        dec_delay = tick_now && delay != 5'd0 && !exec_valid && !step;
-  wire [31:0] instr     = exec_valid ? ex_ir : ir;
-  wire [5:0]  cur_n     = exec_valid ? ex_n  : ir_n;
+  // a host EXEC word is loaded into IR itself (program instruction saved in sv_ir and
+  // restored after), so the execute logic has no EXEC mux at its input
+  wire [31:0] instr     = ir;
+  wire [5:0]  cur_n     = ir_n;
+  wire [31:0] prog_ir   = exec_valid ? sv_ir : ir;
   wire [5:0]  cur_nc    = 6'd32 - cur_n;
   wire [31:0] cur_m     = nmask(cur_n);
 
   wire [7:0]  seq_pc    = (pc == wrap_top) ? wrap_bottom : pc + 8'd1;
-  wire        ir_jmpa   = (ir[31:29] == 3'd0) && (ir[19:16] == 4'd0);          // JMP always
+  wire        ir_jmpa   = (prog_ir[31:29] == 3'd0) && (prog_ir[19:16] == 4'd0);  // JMP always
   wire        dout_jmpa = (imem_dout[31:29] == 3'd0) && (imem_dout[19:16] == 4'd0);
-  wire [7:0]  pt        = ir_jmpa ? ir[7:0] : seq_pc;                          // predicted next PC
+  wire [7:0]  pt        = ir_jmpa ? prog_ir[7:0] : seq_pc;                          // predicted next PC
   wire [7:0]  seq_pt    = (pt == wrap_top) ? wrap_bottom : pt + 8'd1;
   wire        pt_hit    = (fa == pt);
   wire [4:0]  jmp_idx   = mod20({1'b0, jmp_pin});
@@ -660,6 +663,7 @@ module cham_engine (
   wire adv      = prog_go && !stall;                                  // program instr completes
   wire fast     = adv && pt_hit && (ir_jmpa || !take);                // next PC == pt, prefetched
   wire redirect = (adv && !fast) || (exec_valid && !stall && take);
+  wire load_prog = fast || (fst == F_LOAD && !redirect);
   assign fetch_a = redirect          ? n_pc :
                    fast              ? (dout_jmpa ? imem_dout[7:0] : seq_pt) :
                    (fst == F_FULL)   ? pt :
@@ -677,14 +681,17 @@ module cham_engine (
       else                               fst <= F_FULL;
       fa <= fetch_a;
     end
-    if (fast || (fst == F_LOAD && !redirect)) begin
+    if (exec_req) begin                                   // EXEC word into IR, save program
+      ir <= imem_wdata; ir_n <= wd_n;
+      if (load_prog)       begin sv_ir <= imem_dout; sv_n <= dout_n; end
+      else if (!exec_valid) begin sv_ir <= ir;       sv_n <= ir_n;   end
+    end else if (load_prog) begin
       ir <= imem_dout; ir_n <= dout_n;
+    end else if (exec_valid) begin                        // restore after the EXEC
+      ir <= sv_ir; ir_n <= sv_n;
     end
     if (!rst_n) exec_valid <= 1'b0;
     else        exec_valid <= exec_req;
-    if (exec_req) begin
-      ex_ir <= imem_wdata; ex_n <= wd_n;
-    end
   end
 
   // ------------------------------------------------------------------
@@ -733,7 +740,7 @@ module cham_engine (
 
   // unused config bits (spare for future features)
   wire _unused = &{1'b0, r0[31:24], r1[31:30], r2[31:22], r3[31:17], r3[8], r6[31:7], r7[31:8], strm[31:8],
-                   imem_addr[8]};
+                   imem_addr[8], prog_ir[28:20], prog_ir[15:8]};
 
   // host read ports (explicit muxes: simulators re-evaluate a function call only when its
   // arguments change, not when the registers it reads do)
