@@ -226,6 +226,13 @@ next instruction is due on the next clock (divider 1 and delay 0); see section 4
   three SRAM bodies (y 3.78-121.8; the signal pins at y 122.30-122.56 stay free), and
   timing repair with a 0.3 ns setup target after placement, 0.2 ns after global routing,
   plus the post-global-routing timing repair (RUN_POST_GRT_RESIZER_TIMING).
+- Run 12 (fix 4, 50 MHz, local, IR drop skipped): the harden completes. Setup slow
+  +1.25 ns, typ +7.46 ns, fast +10.42 ns; hold met; routing 0 DRC errors; LVS "Circuits
+  match uniquely". 50 MHz is closed at the slow corner (1.08 V, 125 C).
+- Run 13 (same, CLOCK_PERIOD 16.667, local experiment, not committed): setup slow
+  -3.76 ns on 398 paths, typ +3.86 ns, fast +7.70 ns; 583 routing DRC errors at SRAM 1
+  and 7 LVS errors. Signed-off clock: 50 MHz. At the typical corner (1.2 V, 25 C) the
+  analysis meets 60 MHz with 3.9 ns to spare; this is not a sign-off at 60 MHz.
 
 ## 8. Verification
 

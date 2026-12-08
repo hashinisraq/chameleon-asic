@@ -56,6 +56,8 @@ protocol is a program, loaded over SPI, so the chip can learn protocols after it
 | LibreLane, run 9 (local) | slow corner -7.14 ns at 50 MHz (paths start at the SRAM output), one net routed through an SRAM |
 | LibreLane, run 10 (local, timing fix 2) | slow corner about -1.65 ns before routing; routing overflowed (cell-free boxes beside the SRAMs, removed again) |
 | LibreLane, run 11 (local, timing fix 3) | slow corner -0.51 ns at 50 MHz on one path (typ +6.98 ns); 504 DRC errors from 3 nets routed through SRAM 1; fix 4 blocks routing over the SRAM bodies |
+| LibreLane, run 12 (local, fix 4) | **harden passes at 50 MHz**: slow corner +1.25 ns, 0 routing DRC errors, LVS clean (IR-drop check skipped locally, TT issue #1) |
+| LibreLane, run 13 (local, 60 MHz trial) | slow corner -3.76 ns, typical corner +3.86 ns; sign-off stays at 50 MHz |
 | Jump-condition test (X / Y change, then each JMP condition at once) | pass; a deliberately broken precomputed flag is caught |
 | RX FIFO full + host read + engine push in one cycle | pass; the old same-cycle credit is caught |
 
