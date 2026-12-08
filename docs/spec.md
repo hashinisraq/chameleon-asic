@@ -215,6 +215,17 @@ next instruction is due on the next clock (divider 1 and delay 0); see section 4
   EXEC-valid flip-flop (fanout 81, the EXEC / program mux in front of all decode). Fix: a
   host EXEC word is loaded into the IR itself (the program instruction is saved and
   restored after it), so the execute logic reads the IR with no mux.
+- Run 11 (timing fix 3, density 55, local, IR drop skipped): global routing Metal2 66 %,
+  Metal3 75 %, Metal4 18 %. Setup at 50 MHz: slow -0.51 ns on one path only (next path
+  +0.40 ns), typ +6.98 ns, fast +10.05 ns; hold met. The path starts at the input
+  synchronizer of uio[7], one flip-flop driving all three engines across the chip
+  through a weak buffer. Detailed routing ended with 504 DRC errors: three nets routed
+  through SRAM 1 (x 650-1100, y 50-100) on Metal2-4, shorting into the macro and the power
+  stripes over it; LVS failed with them.
+- Fix 4 (configuration only): ROUTING_OBSTRUCTIONS on Metal2, Metal3 and Metal4 over the
+  three SRAM bodies (y 3.78-121.8; the signal pins at y 122.30-122.56 stay free), and
+  timing repair with a 0.3 ns setup target after placement, 0.2 ns after global routing,
+  plus the post-global-routing timing repair (RUN_POST_GRT_RESIZER_TIMING).
 
 ## 8. Verification
 
