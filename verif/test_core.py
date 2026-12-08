@@ -341,6 +341,58 @@ async def test_rx_pop_timing(dut):
         await ls.cycle()
 
 
+FETCH_SRC = """
+    set   x, 0
+    jmp   a
+    flag  set 7
+a:  jmp   !x, c
+    flag  set 7
+c:  jmp   c2
+    flag  set 7
+c2: set   y, 1
+    jmp   x--, bad
+d:  jmp   d
+bad:
+    flag  set 7
+    jmp   bad
+"""
+
+
+@cocotb.test()
+async def test_fetch_pipeline(dut):
+    """Instruction register + one-ahead SRAM read, checked against fixed expectations
+    (not only the model): at divider 1 and delay 0 an unconditional JMP, a not-taken
+    conditional JMP and a jump-to-self cost nothing (also an unconditional JMP reached by a
+    redirect); a taken conditional JMP and a restart cost one clock. Then an issue that falls due while the pipeline refills is kept
+    (STEP right after IMEM writes, and a fractional divider of 1.5)."""
+    ls = Lockstep(dut)
+    await ls.reset()
+    await ls.load(0, assemble(FETCH_SRC))
+    await ls.ctrl(0b001, 0b001)
+    pcs = []
+    for _ in range(9):
+        await ls.cycle()
+        pcs.append(ls.model.eng[0].pc)
+    assert pcs == [0, 1, 3, 5, 5, 7, 8, 9, 9], f"fetch timing: pc trace {pcs}"
+    assert not (ls.model.flags_q >> 7) & 1
+
+    # STEP while the pipeline is empty after IMEM writes: the step waits, it is not lost
+    await ls.ctrl(0b000)
+    for k in range(3):
+        await ls.cycle((WR_IMEM, 0, 20 + k, assemble(f"set x, {k + 5}").words[0]))
+        await ls.cycle((STEP, 0, 0, 0))
+        for _ in range(3):
+            await ls.cycle()
+
+    # fractional divider 1.5 with taken conditional jumps: ticks land in LOAD clocks
+    await ls.load(1, assemble(".wrap_target\nset x, 1\nl: jmp x--, l\nset pins, 1\n"
+                              "jmp !y, m\nm: set pins, 0\n.wrap"),
+                  clkdiv_int=1, clkdiv_frac=128, set_count=1)
+    await ls.ctrl(0b010, 0b010)
+    for _ in range(80):
+        await ls.cycle()
+
+
 # ============================== random ==============================
 def rand_word(rng, lc_heavy):
     w = rng.getrandbits(32)
@@ -375,7 +427,7 @@ async def test_random_lockstep(dut):
             for r in range(N_CFG_REGS):
                 v = rng.getrandbits(32)
                 if r == 0:
-                    v = rng.choice([1, 1, 2, 3])
+                    v = rng.choice([1, 1, 2, 3, (128 << 16) | 1, (64 << 16) | 1])
                 await ls.cycle((WR_CFG, e, r, v))
         await ls.ctrl(rng.getrandbits(N), (1 << N) - 1)
         pins_lo = uio = 0

@@ -5,14 +5,20 @@
  * cham_engine: one Chameleon pin engine (docs/spec.md). Cycle-exact implementation of
  * model/sim.py class Engine.
  *
- * Instruction fetch from an SRAM macro (cham_imem, 256 x 32): the macro registers its
- * read address, so the address presented in a cycle is the PC the engine will have in
- * the NEXT cycle (n_pc). The SRAM output then always holds imem[pc], and an instruction
- * executes in the cycle its PC is current, exactly as in the model.
- *   - every cycle reads n_pc (0 during reset and restart);
- *   - a host write (only while the engine is disabled) uses the port for one cycle;
- *     if it writes the current PC, the macro's write-through keeps imem[pc] at the output,
- *     otherwise the output still holds imem[pc] from the previous read.
+ * Instruction fetch (timing fix 2): the engine executes from an instruction register IR
+ * (with predecoded count fields), never straight from the SRAM output. The SRAM reads one
+ * instruction ahead, so its output holds the predicted next instruction:
+ *   pt = target of IR if IR is an unconditional JMP, else the next PC (with wrap).
+ * Fetch state fst:
+ *   FULL : IR = imem[pc] and the SRAM output = imem[fa]; the instruction can issue.
+ *          Completing with next PC == pt and fa == pt: IR <= SRAM output, no lost cycle.
+ *          Any other PC change (taken conditional JMP, OUT/MOV PC, error vector, EXEC
+ *          jump, stale prediction): redirect -> read n_pc, fst = LOAD.
+ *   LOAD : the SRAM output = imem[pc]; IR <= it, read its pt, fst = FULL (one clock).
+ *   EMPTY: after a host IMEM write; read pc, fst = LOAD.
+ * An issue that falls due while fst != FULL (divider tick with delay 0, or STEP) is kept
+ * pending (`late`) and issues on the first FULL cycle. So a redirect costs one clock only
+ * if the next instruction was due on the very next clock (divider 1 and delay 0).
  *
  * Host-side timing (matches Chip.cycle in the model):
  *   - read data (rxf_rdata, dbg) is the pre-edge state;
@@ -43,8 +49,7 @@ module cham_engine (
     input  wire         rxf_pop,
     output wire [31:0]  rxf_rdata,
     output wire         rxf_nempty,
-    input  wire         exec_valid,
-    input  wire [31:0]  exec_instr,
+    input  wire         exec_req,    // host EXEC this cycle (word on imem_wdata); runs next cycle
     input  wire         step,
     // ---- chip side ----
     input  wire [19:0]  pins_in,     // synchronized pin values
@@ -261,8 +266,9 @@ module cham_engine (
   wire [31:0] imem_dout;
   reg  [7:0]  n_pc;
   wire        host_wr  = imem_we && !en;
-  wire        sram_ren = !host_wr || (imem_addr[7:0] == pc);   // write-through keeps imem[pc]
-  wire [7:0]  sram_addr = host_wr ? imem_addr[7:0] : ((!rst_n || restart) ? 8'd0 : n_pc);
+  wire        sram_ren = !host_wr;
+  wire [7:0]  fetch_a;
+  wire [7:0]  sram_addr = (!rst_n || restart) ? 8'd0 : (host_wr ? imem_addr[7:0] : fetch_a);
 
   cham_imem u_imem (
     .clk   (clk),
@@ -273,9 +279,34 @@ module cham_engine (
     .rdata (imem_dout)
   );
 
-  wire issue     = exec_valid || step || (tick_now && delay == 5'd0);
-  wire dec_delay = tick_now && delay != 5'd0 && !exec_valid && !step;
-  wire [31:0] instr = exec_valid ? exec_instr : imem_dout;
+  // ---- instruction register + host EXEC register, both with predecoded counts ----
+  localparam [1:0] F_EMPTY = 2'd0, F_LOAD = 2'd1, F_FULL = 2'd2;
+  reg  [1:0]  fst;
+  reg  [7:0]  fa;                     // address read at the last edge (SRAM output = imem[fa])
+  reg         late;                   // an issue fell due while fst != FULL
+  reg  [31:0] ir, ex_ir;
+  reg  [5:0]  ir_n, ex_n;             // predecoded count field n = nbits(args[5:0])
+  reg         exec_valid;
+
+  wire [5:0]  dout_n = nbits(imem_dout[5:0]);
+  wire [5:0]  wd_n   = nbits(imem_wdata[5:0]);
+
+  wire        ready     = (fst == F_FULL);
+  wire        due       = step || (tick_now && delay == 5'd0);
+  wire        prog_go   = !exec_valid && ready && (due || late);
+  wire        issue     = exec_valid || prog_go;
+  wire        dec_delay = tick_now && delay != 5'd0 && !exec_valid && !step;
+  wire [31:0] instr     = exec_valid ? ex_ir : ir;
+  wire [5:0]  cur_n     = exec_valid ? ex_n  : ir_n;
+  wire [5:0]  cur_nc    = 6'd32 - cur_n;
+  wire [31:0] cur_m     = nmask(cur_n);
+
+  wire [7:0]  seq_pc    = (pc == wrap_top) ? wrap_bottom : pc + 8'd1;
+  wire        ir_jmpa   = (ir[31:29] == 3'd0) && (ir[19:16] == 4'd0);          // JMP always
+  wire        dout_jmpa = (imem_dout[31:29] == 3'd0) && (imem_dout[19:16] == 4'd0);
+  wire [7:0]  pt        = ir_jmpa ? ir[7:0] : seq_pc;                          // predicted next PC
+  wire [7:0]  seq_pt    = (pt == wrap_top) ? wrap_bottom : pt + 8'd1;
+  wire        pt_hit    = (fa == pt);
   wire [4:0]  jmp_idx   = mod20({1'b0, jmp_pin});
   wire [4:0]  wpin_idx  = mod20({1'b0, in_base} + {1'b0, instr[4:0]});
   wire [4:0]  wgpio_idx = mod20({1'b0, instr[4:0]});
@@ -335,7 +366,7 @@ module cham_engine (
     sv      = instr[22:20] & ((3'h1 << side_count) - 3'h1);
     args    = instr[19:0];
     sel     = args[19:16];
-    n       = nbits(args[5:0]);
+    n       = cur_n;
 
     if (dec_delay) n_delay = delay - 5'd1;
     if (step)      n_delay = 5'd0;
@@ -429,8 +460,8 @@ module cham_engine (
                 if (stuff_n != 4'd0 && n_lc_run >= stuff_n) n_lc_stuff = 1'b1;
               end
             end
-            v = v & nmask(n);
-            if (in_shr) n_isr = (n == 6'd32) ? v : ((isr >> n) | (v << (6'd32 - n)));
+            v = v & cur_m;
+            if (in_shr) n_isr = (n == 6'd32) ? v : ((isr >> n) | (v << cur_nc));
             else        n_isr = (n == 6'd32) ? v : ((isr << n) | v);
             n_isr_cnt = sat32({1'b0, isr_cnt} + {1'b0, n});
             if (crc_on && crc_snoop_in) begin
@@ -463,13 +494,13 @@ module cham_engine (
             end
           end
           if (!stall && !lc_hold) begin
-            m = nmask(n);
+            m = cur_m;
             if (out_shr) begin
               data  = osr_src & m;
               n_osr = (n == 6'd32) ? 32'h0 : (osr_src >> n);
               strm  = osr_src;
             end else begin
-              data  = (n == 6'd32) ? osr_src : ((osr_src >> (6'd32 - n)) & m);
+              data  = (n == 6'd32) ? osr_src : ((osr_src >> cur_nc) & m);
               n_osr = (n == 6'd32) ? 32'h0 : (osr_src << n);
               strm  = bitrev32(osr_src);
             end
@@ -618,9 +649,41 @@ module cham_engine (
         if (!exec_valid) n_delay = dly;
         if (take)               n_pc = jaddr;
         else if (exec_valid)    n_pc = pc;
-        else if (pc == wrap_top) n_pc = wrap_bottom;
-        else                    n_pc = pc + 8'd1;
+        else                    n_pc = seq_pc;
       end
+    end
+  end
+
+  // ------------------------------------------------------------------
+  // fetch control
+  // ------------------------------------------------------------------
+  wire adv      = prog_go && !stall;                                  // program instr completes
+  wire fast     = adv && pt_hit && (ir_jmpa || !take);                // next PC == pt, prefetched
+  wire redirect = (adv && !fast) || (exec_valid && !stall && take);
+  assign fetch_a = redirect          ? n_pc :
+                   fast              ? (dout_jmpa ? imem_dout[7:0] : seq_pt) :
+                   (fst == F_FULL)   ? pt :
+                   (fst == F_LOAD)   ? (dout_jmpa ? imem_dout[7:0] : seq_pc) :
+                                       pc;
+
+  always @(posedge clk) begin
+    if (!rst_n || restart) begin
+      fst <= F_LOAD; fa <= 8'd0; late <= 1'b0;
+    end else begin
+      if (!exec_valid) late <= (due || late) && !ready;
+      if (host_wr)                       fst <= F_EMPTY;
+      else if (redirect)                 fst <= F_LOAD;
+      else if (fst == F_EMPTY)           fst <= F_LOAD;
+      else                               fst <= F_FULL;
+      fa <= fetch_a;
+    end
+    if (fast || (fst == F_LOAD && !redirect)) begin
+      ir <= imem_dout; ir_n <= dout_n;
+    end
+    if (!rst_n) exec_valid <= 1'b0;
+    else        exec_valid <= exec_req;
+    if (exec_req) begin
+      ex_ir <= imem_wdata; ex_n <= wd_n;
     end
   end
 

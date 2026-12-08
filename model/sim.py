@@ -3,9 +3,10 @@
 One call to Chip.step() == one rising edge of clk. The RTL must match this model cycle
 for cycle (pins, PC, X, Y, OSR, ISR, FIFOs, CRC, FLAGS).
 
-The instruction memory (256 x 32 per engine) is an SRAM macro in the RTL (read address = next PC, so the
-instruction at PC is ready in the cycle it executes). That is invisible here: the model
-reads imem[pc] directly, and the lockstep test proves the two agree.
+The instruction memory (256 x 32 per engine) is an SRAM macro in the RTL. The engine
+executes from an instruction register; the SRAM reads one instruction ahead (the
+predicted next PC). The model keeps only the timing of that pipeline (fetch state
+EMPTY / LOAD / FULL and the read address `fa`); the instruction itself is imem[pc].
 
 Timing rules (RTL must follow):
   * Inputs pass a 2-flop synchronizer: engines see pad values from 2 cycles earlier.
@@ -21,6 +22,12 @@ Timing rules (RTL must follow):
     an instruction reading CRC sees the value before that clock's update.
   * WR_IMEM is ignored while the engine is enabled.
   * Host EXEC / STEP run their instruction in the cycle AFTER the transaction.
+  * Fetch: an instruction can issue only when the fetch state is FULL. Completing with the
+    predicted next PC (next PC with wrap, or the target of an unconditional JMP) keeps
+    FULL. Any other PC change (taken conditional JMP, OUT/MOV PC, error vector, EXEC jump)
+    is a redirect: one LOAD clock follows. A host IMEM write empties the pipeline
+    (EMPTY, then LOAD, then FULL). A tick (delay 0) or STEP that falls due while not FULL
+    is kept and issues on the first FULL clock.
   * A host RX FIFO read frees its slot for the engine from the next cycle on.
   * Host transactions: see Chip.cycle.
 """
@@ -32,6 +39,7 @@ NPINS = 20
 FIFO_DEPTH = 4
 IMEM_DEPTH = 256
 PC_MASK = IMEM_DEPTH - 1
+EMPTY, LOAD, FULL = range(3)                  # fetch pipeline state
 
 # Host commands
 WR_IMEM, WR_CFG, WR_TXF, RD_RXF, RD_STATUS, CTRL, EXEC, STEP, RD_DBG = range(1, 10)
@@ -63,6 +71,10 @@ def decode(instr):
     return instr >> 29, (instr >> 24) & 31, (instr >> 23) & 1, (instr >> 20) & 7, instr & 0xFFFFF
 
 
+def is_jmp_always(instr):
+    return (instr >> 29) & 7 == 0 and (instr >> 16) & 15 == 0
+
+
 def nbits(field):
     """Bit count field (6 bits): 1..32, 0 and 33..63 mean 32."""
     return field if 1 <= field <= 32 else 32
@@ -82,6 +94,7 @@ class Engine:
     # ---------- state ----------
     def restart(self):
         self.pc = 0
+        self.fst, self.fa, self.late = LOAD, 0, False
         self.x = self.y = 0
         self.osr, self.osr_cnt = 0, 32        # empty
         self.isr, self.isr_cnt = 0, 0
@@ -204,33 +217,68 @@ class Engine:
             self.crc_pend = [(v >> i) & 1 for i in range(min(n, 8))]
 
     # ---------- clocking ----------
+    def seq(self, p):
+        if p == self.f("wrap_top") & PC_MASK:
+            return self.f("wrap_bottom") & PC_MASK
+        return (p + 1) & PC_MASK
+
+    def predict(self, pc):
+        """Predicted next PC after the instruction at pc (fetch pipeline)."""
+        w = self.imem[pc]
+        return w & PC_MASK if is_jmp_always(w) else self.seq(pc)
+
     def clock(self):
         self.crc_read = self.crc
         pend, self.crc_pend = self.crc_pend, None
         if pend:
             for b in pend:
                 self.crc_feed(b)
+        kind = instr = None
         if self.pending is not None:          # host EXEC/STEP (engine must be disabled)
             kind, instr = self.pending
             self.pending = None
-            if kind == "exec":
-                self.tick(forced=instr)
-            else:
+        tick = False
+        if kind is None and self.enabled:
+            self.acc += 256
+            if self.acc >= self.clkdiv:
+                self.acc -= self.clkdiv
+                tick = True
+        ready = self.fst == FULL
+        pc0 = self.pc
+        pt = self.predict(pc0) if ready else None
+        adv = redirect = fast = False
+        if kind == "exec":
+            done, take = self.tick(instr)
+            redirect = done and take
+        else:
+            if kind == "step":
                 self.delay = 0
-                self.tick()
-            return
-        if not self.enabled:
-            return
-        self.acc += 256
-        if self.acc < self.clkdiv:
-            return
-        self.acc -= self.clkdiv
-        self.tick()
+            if tick and self.delay > 0:
+                self.delay -= 1
+            elif tick or kind == "step" or self.late:
+                if ready:
+                    self.late = False
+                    done, take = self.tick(None)
+                    adv = done
+                    if adv:
+                        fast = self.fa == pt and (is_jmp_always(self.imem[pc0]) or not take)
+                        redirect = not fast
+                else:
+                    self.late = True
+        # fetch pipeline
+        if redirect:
+            self.fst, self.fa = LOAD, self.pc
+        elif fast:
+            self.fa = self.predict(self.pc)
+        elif self.fst == FULL:
+            self.fa = pt
+        elif self.fst == LOAD:
+            self.fst, self.fa = FULL, self.predict(self.pc)
+        else:
+            self.fst, self.fa = LOAD, self.pc
 
-    def tick(self, forced=None):
-        if forced is None and self.delay > 0:
-            self.delay -= 1
-            return
+    def tick(self, forced):
+        """Issue one instruction (forced = host EXEC word). Returns (completed, took a jump)."""
         instr = forced if forced is not None else self.imem[self.pc]
         op, delay, side_en, sv, args = decode(instr)
         sc = self.f("side_count")
@@ -239,18 +287,17 @@ class Engine:
                             dirs=self.f("side_pindir"))
         stalled, next_pc = self.execute(op, args)
         if stalled:
-            return
+            return False, False
         if forced is not None:
             if next_pc is not None:
                 self.pc = next_pc
-            return
+            return True, next_pc is not None
         self.delay = delay
         if next_pc is not None:
             self.pc = next_pc
-        elif self.pc == self.f("wrap_top") & PC_MASK:
-            self.pc = self.f("wrap_bottom") & PC_MASK
         else:
-            self.pc = (self.pc + 1) & PC_MASK
+            self.pc = self.seq(self.pc)
+        return True, next_pc is not None
 
     # ---------- instructions ----------
     def execute(self, op, args):
@@ -564,6 +611,7 @@ class Chip:
         if cmd == WR_IMEM:
             if not e.enabled:
                 e.imem[addr & PC_MASK] = data & MASK
+                e.fst = EMPTY
         elif cmd == WR_CFG:
             if addr < N_CFG_REGS:
                 e.regs[addr] = data & MASK

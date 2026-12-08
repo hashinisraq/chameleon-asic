@@ -76,12 +76,22 @@ widened to 32 bits:
 Each engine has its own `RM_IHPSG13_1P_256x32_c2_bm_bist` (256 x 32, single port,
 registered read) from the IHP open PDK.
 
-- **Fetch.** The macro registers its address, so the engine presents the PC it will have in
-  the next cycle (the same next-PC logic that updates the PC register). The macro output
-  then always holds `imem[pc]` and every instruction executes in the cycle its PC is
-  current: no fetch bubble, no change in timing against the model.
-- **Host writes.** Allowed only while the engine is disabled (ignored otherwise). A write to
-  the current PC uses the macro's write-through so the output stays `imem[pc]`.
+- **Fetch (timing fix 2).** The engine executes from an instruction register (IR), never
+  straight from the SRAM output, and the SRAM reads one instruction ahead: the predicted
+  next PC, which is the next PC with wrap, or the target of IR if IR is an unconditional
+  JMP. The count field (n = 1-32) is predecoded into the IR.
+  - Completing an instruction whose next PC is the prediction costs nothing: sequential
+    code, wrap, not-taken conditional JMP, unconditional JMP (also a jump to itself).
+  - Any other PC change (taken conditional JMP, OUT PC, MOV PC, line-code error vector,
+    a host EXEC that jumps) is a redirect: the SRAM reads the new PC and the next clock
+    loads the IR (one LOAD clock).
+  - An issue that falls due during that clock (divider tick with delay 0, or STEP) is kept
+    and issues on the next clock. So a redirect adds one clock only when the next
+    instruction was due on the very next clock: divider 1 and delay 0. With delay 1 or
+    more, or a divider of 2 or more, timing is unchanged.
+  - After a restart the first instruction issues one clock later (one LOAD clock).
+- **Host writes.** Allowed only while the engine is disabled (ignored otherwise). A write
+  empties the fetch pipeline; the IR is reloaded two clocks later (a STEP in between waits).
 - **Reset.** The SRAM has no reset; the host loads a program before enabling an engine.
 
 ## 5. Host interface
@@ -118,6 +128,9 @@ Unchanged from v1: 2-flop input synchronizer, divider tick when acc + 256 >= div
 at issue even when stalled, delay after completion, flags visible next cycle (higher engine
 wins), highest engine owns a contested pin, CRC update pipelined by one clock.
 
+New: a redirect (taken conditional JMP, OUT / MOV PC, error vector) adds one clock if the
+next instruction is due on the next clock (divider 1 and delay 0); see section 4.
+
 ## 7. Physical design
 
 - 8x4 tiles (1724.16 x 710.64 um). The three 256x32 macros (416.64 x 118.78 um each) sit on
@@ -131,7 +144,7 @@ wins), highest engine owns a contested pin, CRC update pipelined by one clock.
   OpenROAD.GeneratePDN. Sign-off checks for the macros: the step's log lists the stripes it
   placed, LVS must match, and `irdrop.rpt` must report all VPWR / VGND shapes connected.
 - Macro inputs: A_DLY tied high, BIST ports tied off, as in the example. The address is the
-  next PC (combinational, needed for fetch without a bubble); the path is covered by STA.
+  predicted next PC, or the redirect target; the output goes into the instruction register.
 - SRAM clock-to-output from the liberty files: 6.4 ns slow corner, 3.8 ns typical. Sign-off
   at 50 MHz (CLOCK_PERIOD 20) for now; 60 MHz is the target once the critical path is shorter.
 - Macros: 3 x 49,500 um2. Placement density target 60 %.
@@ -185,6 +198,15 @@ wins), highest engine owns a contested pin, CRC update pipelined by one clock.
   A host RX FIFO read frees its slot for the engine from the next cycle (it used to free it
   in the same cycle, which put the host command decode into the engine's stall logic: the
   second group of worst paths).
+- Run 9 (timing fix 1, local, IR drop skipped): setup slack at 50 MHz slow -7.14 ns, typ
+  +3.22 ns, fast +8.18 ns, hold met. Every worst path starts at an SRAM: clock 1.39 ns +
+  SRAM clock-to-output 5.48 ns, then about 20 ns of decode and execute logic in the same
+  cycle. So the fix is structural. The same run ended with 284 routing DRC shorts (all but
+  12 on one net, routed through SRAM 1 at macro height) and an LVS net-count mismatch.
+- Timing fix 2: instruction register with one-ahead SRAM read (section 4), so execute
+  paths start at a flip-flop. Physical: FP_OBSTRUCTIONS keep standard cells out of the
+  columns beside the macros (below y = 122.56; the SRAM pins are on the top edge), and
+  timing-driven global placement (PL_TIMING_DRIVEN).
 
 ## 8. Verification
 
@@ -192,10 +214,15 @@ wins), highest engine owns a contested pin, CRC update pipelined by one clock.
 - Lockstep (`verif/`): the RTL with the IHP SRAM behavioral model against the model,
   compared every clock (pins, flags, host reads, every engine register).
   - v1 UART program unchanged; 50-instruction program at addresses 200-249 with 32-bit
-    counters; host write rules (write-through at the PC); CRC-32 check value 0xCBF43926.
+    counters; host write rules; CRC-32 check value 0xCBF43926.
+  - Fetch pipeline: fixed PC trace at divider 1 (unconditional JMP, not-taken and taken
+    conditional JMP, JMP reached by a redirect, jump to itself, restart), STEP right after
+    IMEM writes, fractional divider 1.5 with taken jumps. Random tests include fractional
+    dividers.
   - Random programs over all 256 words, random config, pins and host traffic.
-- The tests were checked against deliberate fetch bugs (address = PC instead of next PC;
-  write-through on every write): both are caught.
+- Deliberate fetch bugs, each caught: no prefetch hit (every jump redirects); unconditional
+  JMP not predicted, in FULL or after LOAD; pending issue dropped; IMEM write not emptying
+  the pipeline.
 - Full chip through the SPI port (`test/`, RTL and gate level): debug burst, FIFO bursts
   with an aborted word and reads past the end, UART from a TX burst, SCK at clk/6. A
   deliberate SPI bug (prefetch before the RX pop takes effect) is caught.

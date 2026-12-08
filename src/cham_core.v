@@ -60,23 +60,14 @@ module cham_core #(
 
   wire            sel_valid = h_valid && (h_eng < N);
 
-  // EXEC instruction word, registered (one per chip: one host transaction per cycle)
-  reg [31:0] exec_instr_q;
-  always @(posedge clk)
-    if (h_valid && h_cmd == EXEC) exec_instr_q <= h_data;
-
   genvar g;
   generate
     for (g = 0; g < N; g = g + 1) begin : g_eng
       wire sel = sel_valid && (h_eng == g);
-      reg exec_q, step_q;
+      reg step_q;
       always @(posedge clk) begin
-        if (!rst_n) begin
-          exec_q <= 1'b0; step_q <= 1'b0;
-        end else begin
-          exec_q <= sel && h_cmd == EXEC;
-          step_q <= sel && h_cmd == STEP;
-        end
+        if (!rst_n) step_q <= 1'b0;
+        else        step_q <= sel && h_cmd == STEP;
       end
 
       cham_engine u_eng (
@@ -96,8 +87,7 @@ module cham_core #(
         .rxf_pop    (sel && h_cmd == RD_RXF),
         .rxf_rdata  (e_rxf_rdata[32*g +: 32]),
         .rxf_nempty (e_rxf_nempty[g]),
-        .exec_valid (exec_q),
-        .exec_instr (exec_instr_q),
+        .exec_req   (sel && h_cmd == EXEC),   // registered in the engine (with its predecode)
         .step       (step_q),
         .pins_in    (sync2),
         .flags_in   (flags_q),

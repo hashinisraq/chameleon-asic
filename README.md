@@ -10,8 +10,9 @@ Instead of fixed UART / SPI / I2C blocks, Chameleon has **3 programmable pin eng
 protocol is a program, loaded over SPI, so the chip can learn protocols after it is made.
 
 - **3 engines** running different protocols at the same time, cycle-exact timing
-- **256 x 32-bit program memory per engine, 768 words in total** (IHP SRAM macros), fetched
-  with no bubble
+- **256 x 32-bit program memory per engine, 768 words in total** (IHP SRAM macros), read one
+  instruction ahead into an instruction register: sequential code, wrap and unconditional
+  jumps cost no extra clock
 - 50 MHz sign-off now, 60 MHz target
 - 32-bit instructions: 8 opcodes, 5-bit delay, up to 3 side-set pins, 16-bit immediates
 - SPI host port with bursts: a whole program, all registers or a FIFO stream in one frame
@@ -39,13 +40,15 @@ protocol is a program, loaded over SPI, so the chip can learn protocols after it
 | Check | Result |
 |---|---|
 | Model and assembler self-tests | 4 of 4 |
-| RTL (with the IHP SRAM model) vs golden model, compared every clock | 4 directed tests |
-| Random programs over all 256 words, random config, pins and host traffic | 12 seeds x 3,000 cycles per run, 0 mismatches |
-| Deliberate fetch bugs (wrong SRAM address, wrong write-through) | both caught |
+| RTL (with the IHP SRAM model) vs golden model, compared every clock | 7 directed tests |
+| Random programs over all 256 words, random config (fractional dividers too), pins and host traffic | 12 seeds x 3,000 cycles per run, 0 mismatches |
+| Fetch pipeline: fixed PC trace (jumps, redirects, restart), STEP after IMEM writes, divider 1.5 | pass |
+| Deliberate fetch bugs (no prefetch hit, JMP not predicted, pending issue dropped, write not emptying the pipeline) | all caught |
 | Full chip through the SPI port (`test/`): debug burst, FIFO bursts, UART, fast SCK | 4 of 4 |
 | Deliberate SPI bug (prefetch before the RX pop) | caught |
 | Verilator `-Wall` lint, full chip | clean |
-| LibreLane, latest local run | routing 0 DRC errors, LVS clean, 42.5 % standard-cell utilisation; timing work in progress |
+| LibreLane, run 8 (local) | routing 0 DRC errors, LVS clean, 42.5 % standard-cell utilisation |
+| LibreLane, run 9 (local) | slow corner -7.14 ns at 50 MHz (paths start at the SRAM output), one net routed through an SRAM; fixed by timing fix 2 (instruction register, no cells beside the macros) |
 | Jump-condition test (X / Y change, then each JMP condition at once) | pass; a deliberately broken precomputed flag is caught |
 | RX FIFO full + host read + engine push in one cycle | pass; the old same-cycle credit is caught |
 
