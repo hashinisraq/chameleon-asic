@@ -14,6 +14,7 @@ from cocotb.triggers import ClockCycles, FallingEdge
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "model"))
+sys.path.insert(0, os.path.join(HERE, "..", "host"))
 from asm import assemble          # noqa: E402
 from sim import CFG_FIELDS, N_CFG_REGS  # noqa: E402
 
@@ -105,6 +106,23 @@ class Host:
         self._apply()
         await ClockCycles(clk, 6)
         return status, out
+
+    async def raw(self, tx):
+        """One frame from raw bytes (as the host driver builds them); returns the bytes read."""
+        clk = self.dut.clk
+        self.cs_n = 0
+        self._apply()
+        await ClockCycles(clk, 6)
+        rx = bytearray()
+        for b in tx:
+            rx.append(await self._bits(b, 8))
+        self.sck = 0
+        self._apply()
+        await ClockCycles(clk, 2)
+        self.cs_n = 1
+        self._apply()
+        await ClockCycles(clk, 6)
+        return bytes(rx)
 
     async def status(self):
         return (await self.burst(NOP))[0]
@@ -205,3 +223,38 @@ async def test_spi_fast_sck(dut):
     await ClockCycles(dut.clk, 20)
     pc, x, y = await h.read(RD_DBG, 0, 0, 3)
     assert (pc, x, y) == (2, 43981, 0xFFFFFFFF ^ 43981)
+
+
+@cocotb.test()
+async def test_host_driver_frames(dut):
+    """host/chameleon.py on the RTL: the frames the driver builds for load / start / write
+    are replayed byte by byte on the SPI pins, and its frame decoder reads the results."""
+    from chameleon import Chameleon, encode_frame, decode_frame
+
+    class Recorder:
+        def __init__(self):
+            self.frames = []
+
+        def frame(self, tx):
+            self.frames.append(bytes(tx))
+            return bytes(len(tx))               # FIFO counts read as 0: room for 4 words
+
+        def idle(self, clocks):
+            pass
+
+    rec = Recorder()
+    drv = Chameleon(rec)
+    drv.load(1, assemble("pull block\nmov isr, ~osr\npush block"))
+    drv.start(1)
+    data = [0x12345678, 0xFFFF0000, 0x0F0F0F0F, 0x80000001]
+    drv.write(1, data)
+    h = Host(dut)
+    await h.start()
+    for f in rec.frames:
+        await h.raw(f)
+    await ClockCycles(dut.clk, 40)
+    status, got = decode_frame(await h.raw(encode_frame(RD_RXF, 1, 0, [0] * 4)))
+    assert (status >> 5) & 1, hex(status)                       # engine 1 had RX data
+    assert got == [d ^ 0xFFFFFFFF for d in data], [hex(v) for v in got]
+    _, dbg = decode_frame(await h.raw(encode_frame(RD_DBG, 1, 0, [0] * 8)))
+    assert dbg[3] == data[-1] and dbg[7] == 1 << 9, [hex(v) for v in dbg]

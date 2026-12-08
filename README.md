@@ -19,7 +19,8 @@ protocol is a program, loaded over SPI, so the chip can learn protocols after it
 - 32-bit datapath, CRC unit 1-32 bits (CRC-32 / Ethernet), line coder (NRZ, NRZI,
   Manchester, bit stuffing), cross-engine flags, debug port
 - Second generation of [tt-protocol-emulator](https://github.com/hashinisraq/tt-protocol-emulator):
-  all 44 v1 programs reassemble unchanged
+  all 44 v1 programs reassemble unchanged, and the 44-test v1 protocol suite passes
+- Python host driver (MicroPython compatible) with ready-made UART, SPI and I2C drivers
 
 - Specification: [docs/spec.md](docs/spec.md)
 - Datasheet (Tiny Tapeout): [docs/info.md](docs/info.md)
@@ -32,7 +33,7 @@ protocol is a program, loaded over SPI, so the chip can learn protocols after it
 | 1 | engine + SRAM fetch, core, golden model, assembler, lockstep verification | done |
 | 2 | SPI host port with bursts, chip top, SRAM macros in the layout, first GDS | done, GDS in progress (see docs/spec.md §7) |
 | 3 | deep FIFOs and data buffers in SRAM, line coder and CRC extensions | |
-| 4 | protocol programs and tests (v1 set plus USB full speed, 10BASE-T) | |
+| 4 | protocol programs and tests (v1 set plus USB full speed, 10BASE-T), host driver | in progress: v1 suite 44 of 44 on the model, host driver done, 3 protocols at once in RTL lockstep |
 | 5 | formal, coverage, mutation, sigrok, playground, write-up | |
 
 ## Verification
@@ -40,11 +41,15 @@ protocol is a program, loaded over SPI, so the chip can learn protocols after it
 | Check | Result |
 |---|---|
 | Model and assembler self-tests | 4 of 4 |
-| RTL (with the IHP SRAM model) vs golden model, compared every clock | 7 directed tests |
+| v1 protocol suite on the golden model (UART, SPI, I2C, JTAG, SWD, MDIO, CAN, USB LS, HDLC, DMX512, LIN, Modbus, ...) | 44 of 44 |
+| Host driver on the model (bursts, v1 word format, UART / SPI / I2C drivers) | 10 of 10 |
+| Host driver frames replayed on the RTL SPI pins | pass |
+| I2C controller + UART RX + SPI on 3 engines at once, RTL vs model every clock | pass |
+| RTL (with the IHP SRAM model) vs golden model, compared every clock | 8 directed tests |
 | Random programs over all 256 words, random config (fractional dividers too), pins and host traffic | 12 seeds x 3,000 cycles per run, 0 mismatches |
 | Fetch pipeline: fixed PC trace (jumps, redirects, restart), STEP after IMEM writes, divider 1.5, EXEC through the IR | pass |
 | Deliberate fetch bugs (no prefetch hit, JMP not predicted, pending issue dropped, write not emptying the pipeline, EXEC save / restore) | all caught |
-| Full chip through the SPI port (`test/`): debug burst, FIFO bursts, UART, fast SCK | 4 of 4 |
+| Full chip through the SPI port (`test/`): debug burst, FIFO bursts, UART, fast SCK, host driver frames | 5 of 5 |
 | Deliberate SPI bug (prefetch before the RX pop) | caught |
 | Verilator `-Wall` lint, full chip | clean |
 | LibreLane, run 8 (local) | routing 0 DRC errors, LVS clean, 42.5 % standard-cell utilisation |
@@ -59,6 +64,8 @@ Requires Python 3.9+, Icarus Verilog and cocotb (Linux or WSL).
 
 ```bash
 python3 model/test_model.py                       # model + assembler
+python3 model/test_protocols.py                   # v1 protocol suite on the model
+python3 host/test_host.py                         # host driver on the model
 cd verif && make                                  # RTL vs model lockstep
 cd ../test && make                                # full chip through SPI (RTL)
 make TESTCASE=test_random_lockstep SEEDS=20 CYCLES=4000
@@ -72,7 +79,8 @@ python3 model/asm.py programs/uart_tx.asm         # assemble a program
 | `src/` | RTL: `project.v` (top), `cham_host_spi.v`, `cham_core.v`, `cham_engine.v`, `cham_imem.v` (SRAM wrapper), `cham_rdmux.v`, `sram_bb.v`; `config.json`, `pdn_cfg.tcl` |
 | `test/` | Tiny Tapeout full-chip tests through SPI (RTL and gate level), IHP SRAM model |
 | `librelane_plugin_sram_pdn.py`, `odb_stripes.py` | LibreLane step that powers the SRAM macros |
-| `model/` | `asm.py` assembler, `sim.py` cycle-accurate golden model, self-tests |
+| `model/` | `asm.py` assembler, `sim.py` cycle-accurate golden model, self-tests, `protocols.py` reference devices, `test_protocols.py` v1 protocol suite |
+| `host/` | `chameleon.py` host driver (SPI bursts; model and silicon transports), `drivers.py` UART / SPI / I2C drivers, tests |
 | `programs/` | protocol programs (assembly) |
 | `verif/` | lockstep testbench (cocotb); `sram_model/` IHP SRAM behavioral model (Apache-2.0, IHP PDK Authors) |
 | `docs/` | `spec.md` specification, `info.md` datasheet page |

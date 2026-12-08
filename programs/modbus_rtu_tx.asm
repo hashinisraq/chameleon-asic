@@ -24,7 +24,8 @@ bits:
     mov   x, status
     jmp   !x, next                ; more bytes in this frame
     crc   off
-    mov   osr, ::crc              ; CRC, LSB of the low byte first
+    mov   osr, ::crc              ; CRC reversed: in OSR[31:16] on the 32-bit Chameleon
+    out   null, 16                ; drop the 16 zero bits (Chameleon port, not in v1)
     set   y, 1
 cbyte:
     set   pins, 0      [6]

@@ -228,17 +228,53 @@ next instruction is due on the next clock (divider 1 and delay 0); see section 4
     IMEM writes, fractional divider 1.5 with taken jumps, EXEC words through the IR
     (back to back, then STEP, during a refill after rewriting the word at the PC, a jump).
     Random tests include fractional dividers.
+  - Three v1 programs at once against reference devices: I2C controller with a
+    clock-stretching I2C target, UART RX, SPI mode 0 loopback.
   - Random programs over all 256 words, random config, pins and host traffic.
 - Deliberate fetch bugs, each caught: no prefetch hit (every jump redirects); unconditional
   JMP not predicted, in FULL or after LOAD; pending issue dropped; IMEM write not emptying
   the pipeline; program instruction not restored after EXEC, or saved wrongly for back-to-back
   EXECs or an EXEC during LOAD.
 - Full chip through the SPI port (`test/`, RTL and gate level): debug burst, FIFO bursts
-  with an aborted word and reads past the end, UART from a TX burst, SCK at clk/6. A
-  deliberate SPI bug (prefetch before the RX pop takes effect) is caught.
+  with an aborted word and reads past the end, UART from a TX burst, SCK at clk/6, host
+  driver frames replayed byte by byte. A deliberate SPI bug (prefetch before the RX pop
+  takes effect) is caught.
+- v1 protocol suite on the model (`model/test_protocols.py`, 44 tests) and host driver
+  tests (`host/test_host.py`), see sections 9 and 10.
 
 ## 9. Running v1 programs
 
-All 44 v1 programs assemble without changes. Differences to know when porting host code:
-MSB-first data is left-aligned to bit 31 (not 15), a threshold of 0 means 32, and
-`mov x, status` gives 32 ones.
+All 44 v1 programs assemble unchanged. The v1 protocol test suite (`model/test_protocols.py`,
+44 tests ported from tt-protocol-emulator) passes on the golden model with these changes:
+
+- **Host word format.** A v1 16-bit FIFO word is the upper half of a 32-bit word where bits
+  are shifted at the top end: TX words of a program with OUT and OUT_SHR = 0 (MSB first),
+  RX words of a program with IN and IN_SHR = 1 (LSB first). RX words cut to 16 bits give
+  the v1 values (`mov isr, ~null` and `mov x, status` give 32 ones). The host driver does
+  this with `load(..., v1_words=True)`.
+- **One program line.** `modbus_rtu_tx.asm`: `mov osr, ::crc` reverses all 32 bits, so the
+  16-bit CRC lands in OSR[31:16]; one added `out null, 16` drops the low half.
+- **Divider 1.** A taken conditional jump with delay 0 costs one more clock at divider 1
+  (section 4). Programs whose timing depends on it run at divider 2 or more, where
+  timing is identical to v1: the Manchester loopback, DMX512, LIN, Modbus, Wiegand, DALI
+  and PWM tests run at divider 2 (periods doubled), and `i2c_target.asm` (SCL polling)
+  needs divider 2 instead of 1. All host drivers refuse a divider below 2.
+- **IMEM writes** need the engine stopped (v1 allowed them while running).
+- A restart costs one clock before the first instruction (one LOAD clock); a decoder that
+  treats the reset level of a line as an edge sees it (`wiegand_decode` now starts at idle).
+
+## 10. Host driver
+
+`host/chameleon.py` (MicroPython compatible): frames and bursts as in section 5,
+`SpiTransport` for silicon (one CS-framed byte string per call), `SimTransport` for the
+golden model with the RTL's frame semantics (status snapshot, read prefetch, RD_RXF pops
+only words that were there when the word started, address auto-increment).
+
+- `load()` writes a program in one burst and all 8 config registers in another;
+  `write()` sends TX words in bursts sized to the free FIFO slots (from the debug count
+  register); `read_all()` reads every waiting RX word in one burst; `debug_all()` reads
+  all 8 debug registers in one burst.
+- `host/drivers.py`: UART TX / RX, SPI controller (modes 0-3), I2C controller, on the v1
+  programs with the v1 word format.
+- Checked on the model (`host/test_host.py`) and on the RTL: `test/test.py` replays the
+  driver's frames byte by byte on the SPI pins and decodes the replies with the driver.

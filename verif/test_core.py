@@ -417,6 +417,54 @@ async def test_fetch_pipeline(dut):
         await ls.cycle()
 
 
+@cocotb.test()
+async def test_three_protocols_lockstep(dut):
+    """Three v1 programs at once against reference devices, compared every clock:
+    I2C controller (engine 0) writing to an I2C target with clock stretching, UART RX
+    (engine 1) from a waveform, SPI mode 0 loopback (engine 2). Host traffic is one
+    transaction per clock (TX writes and RX reads interleaved)."""
+    from protocols import I2CTarget, i2c_wired_and, i2c_word, uart_wave
+    ls = Lockstep(dut)
+    await ls.reset()
+    await ls.load(0, prog("i2c_controller.asm"), clkdiv_int=2, set_base=12, set_count=2,
+                  out_base=12, out_count=1, in_base=12, side_base=13)
+    await ls.load(1, prog("uart_rx.asm"), clkdiv_int=4, in_base=0, jmp_pin=0, in_shr=1)
+    await ls.load(2, prog("spi_mode0.asm"), clkdiv_int=3, side_base=6, out_base=7,
+                  out_count=1, in_base=1, autopull=1, autopush=1, pull_thresh=8,
+                  push_thresh=8)
+    await ls.ctrl(0b111, 0b111)
+    tgt = I2CTarget(addr=0x50, stretch=10)
+    i2c_tx = [i2c_word(0xA0, start=True), i2c_word(0x10), i2c_word(0xAB),
+              i2c_word(0xCD, stop=True)]
+    spi_tx = [0xA5, 0x3C, 0x81]
+    todo = {0: [w << 16 for w in i2c_tx], 2: [b << 24 for b in spi_tx]}   # MSB first: top
+    wave = uart_wave([0x4B, 0x00, 0xFF], 32)
+    rx = {0: [], 1: [], 2: []}
+    for cyc in range(9000):
+        m = ls.model
+        uo, uio_out, uio_oe = m.outputs()
+        sda, scl, uio_in = i2c_wired_and(uio_out, uio_oe, tgt)
+        tgt.step(sda, scl)
+        pins_lo = (wave[cyc] if cyc < len(wave) else 1) | (((uo >> 2) & 1) << 1)
+        op = None
+        for e in (0, 1, 2):
+            if m.eng[e].rxf:
+                op = (RD_RXF, e, 0, 0)
+                break
+        else:
+            for e, q in todo.items():
+                if q and len(m.eng[e].txf) < 4:
+                    op = (WR_TXF, e, 0, q.pop(0))
+                    break
+        _, rd = await ls.cycle(op, pins_lo=pins_lo, uio=uio_in)
+        if op is not None and op[0] == RD_RXF:
+            rx[op[1]].append(rd)
+    assert tgt.mem[0x10:0x12] == bytes([0xAB, 0xCD]), tgt.mem[0x10:0x12]
+    assert [w & 1 for w in rx[0]] == [0, 0, 0, 0], rx[0]                 # all ACKed
+    assert [(w >> 16) & 0xFF for w in rx[1]] == [0x4B, 0x00, 0xFF], [hex(w) for w in rx[1]]
+    assert [w & 0xFF for w in rx[2]] == spi_tx, [hex(w) for w in rx[2]]
+
+
 # ============================== random ==============================
 def rand_word(rng, lc_heavy):
     w = rng.getrandbits(32)

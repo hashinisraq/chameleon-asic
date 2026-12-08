@@ -6,7 +6,7 @@
 ;           [8:1] next byte to transmit (read transfers), bit 7 first, INVERTED; 0 otherwise
 ; In a read transfer a NACK from the controller releases SDA automatically.
 ; Pins: SDA = IN_BASE = OUT_BASE (OUT_COUNT 1), SCL = SIDE_BASE = JMP_PIN = gpio 13.
-; Config: OUT_SHR = 1, IN_SHR = 0, CLKDIV 1. SDA and SCL need pull-ups.
+; Config: OUT_SHR = 1, IN_SHR = 0, CLKDIV 1 (Chameleon: 2). SDA and SCL need pull-ups.
 .side_set 1 opt pindirs
 event:
     mov   isr, ~x                 ; x = SDA level before the change: START 0xFFFE, STOP 0xFFFF
