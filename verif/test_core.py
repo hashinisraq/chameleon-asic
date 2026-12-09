@@ -408,6 +408,16 @@ async def test_fetch_pipeline(dut):
         await ls.cycle((STEP, 0, 0, 0))
         await ls.cycle()
 
+    # WRAP rewritten while the engine runs at divider 1: the prefetched word was read for
+    # the old wrap point, so it must not be used (prediction re-checked against the PC)
+    await ls.load(2, assemble("set x, 1\nset y, 2\nmov isr, x\nset x, 3\nset y, 4\n"
+                              "mov isr, y\nset x, 5"), clkdiv_int=1)
+    await ls.ctrl(0b100, 0b100)
+    for k in range(60):
+        top, bot = [(2, 0), (6, 1), (3, 3), (5, 2)][k % 4]
+        await ls.cycle((WR_CFG, 2, 3, (top << 9) | bot) if k % 3 == 0 else None)
+    await ls.ctrl(0b000)
+
     # fractional divider 1.5 with taken conditional jumps: ticks land in LOAD clocks
     await ls.load(1, assemble(".wrap_target\nset x, 1\nl: jmp x--, l\nset pins, 1\n"
                               "jmp !y, m\nm: set pins, 0\n.wrap"),
@@ -509,20 +519,7 @@ async def test_new_protocols_lockstep(dut):
 
 
 # ============================== random ==============================
-def rand_word(rng, lc_heavy):
-    w = rng.getrandbits(32)
-    if lc_heavy:
-        r = rng.random()
-        sd = w & 0x1FF00000
-        if r < 0.25:
-            return (3 << 29) | sd | 0x1                        # out pins, 1
-        if r < 0.50:
-            return (2 << 29) | sd | 0x1                        # in pins, 1
-        if r < 0.55:
-            return (7 << 29) | sd | (6 << 16) | rng.getrandbits(1)   # lc reset 0|1
-    if rng.random() < 0.3:                                     # mostly small counts
-        w = (w & ~0x3F) | rng.choice([1, 2, 3, 4, 7, 8, 16, 31, 32, 0])
-    return w
+from stimulus import rand_word, setup_ops, run_ops                # noqa: E402
 
 
 @cocotb.test()
@@ -536,41 +533,10 @@ async def test_random_lockstep(dut):
         rng = random.Random(seed)
         await ls.reset(clear_imem=False)
         lc_heavy = seed % 2 == 1
-        for e in range(N):
-            for i in range(IMEM_DEPTH):
-                await ls.cycle((WR_IMEM, e, i, rand_word(rng, lc_heavy)))
-            for r in range(N_CFG_REGS):
-                v = rng.getrandbits(32)
-                if r == 0:
-                    v = rng.choice([1, 1, 2, 3, (128 << 16) | 1, (64 << 16) | 1])
-                await ls.cycle((WR_CFG, e, r, v))
+        for op in setup_ops(rng, lc_heavy, N):
+            await ls.cycle(op)
         await ls.ctrl(rng.getrandbits(N), (1 << N) - 1)
-        pins_lo = uio = 0
-        for _ in range(cycles):
-            if rng.random() < 0.3:
-                pins_lo = rng.getrandbits(5)
-            if rng.random() < 0.3:
-                uio = rng.getrandbits(8)
-            op = None
-            r = rng.random()
-            e = rng.randrange(N) if rng.random() < 0.95 else rng.randrange(N, 16)
-            if r < 0.20:
-                op = (WR_TXF, e, 0, rng.getrandbits(32))
-            elif r < 0.35:
-                op = (RD_RXF, e, 0, 0)
-            elif r < 0.40:
-                op = (RD_DBG, e, rng.randrange(8), 0)
-            elif r < 0.42:
-                op = (RD_STATUS, 0, 0, 0)
-            elif r < 0.43:
-                reg = rng.randrange(N_CFG_REGS + 1)
-                op = (WR_CFG, e, reg, rng.choice([1, 2]) if reg == 0 else rng.getrandbits(32))
-            elif r < 0.45:
-                op = (WR_IMEM, e, rng.randrange(IMEM_DEPTH), rand_word(rng, lc_heavy))
-            elif r < 0.455:
-                op = (CTRL, 0, 0, (rng.getrandbits(N) << 4) | rng.getrandbits(N))
-            elif r < 0.48 and (e >= N or not ls.model.eng[e].enabled):
-                op = (STEP, e, 0, 0) if rng.random() < 0.5 else (EXEC, e, 0, rand_word(rng, lc_heavy))
+        for op, pins_lo, uio in run_ops(rng, lc_heavy, N, ls.model, cycles):
             await ls.cycle(op, pins_lo, uio)
         dut._log.info(f"seed {seed}: {cycles} cycles ok")
     dut._log.info(f"random lockstep: {seeds} seeds, {ls.ncycles} cycles total, 0 mismatches")

@@ -8,6 +8,7 @@ results.xml
 sim_build/
 runs/
 runs_*/
+formal/build/
 tt/
 tt_submission
 src/user_config.json

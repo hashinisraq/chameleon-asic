@@ -760,4 +760,46 @@ module cham_engine (
   assign dbg = {31'h0, crc_val, rx_cnt, tx_cnt, crc_on, crc, delay, isr_cnt, osr_cnt,
                 isr, osr, y, x, 1'b0, pc};
 
+`ifdef FORMAL
+  // ------------------------------------------------------------------
+  // formal properties (formal/run.sh). Not synthesized: FORMAL is only defined there.
+  // ------------------------------------------------------------------
+  reg f_past = 1'b0;
+  always @(posedge clk) f_past <= 1'b1;
+  always @(*) if (!f_past) assume (!rst_n);
+
+  // the core gives each engine at most one host action per clock (one SPI transaction);
+  // EN changes only with a CTRL transaction
+  reg f_en_q;
+  always @(posedge clk) f_en_q <= en;
+  wire f_en_chg = f_past && (en != f_en_q);
+  always @(*) assume ($onehot0({cfg_we, imem_we, txf_push, rxf_pop, exec_req, step,
+                                restart || f_en_chg}));
+  // no host transactions while the chip is in reset (the SPI port is reset too)
+  always @(*) if (!rst_n) assume (!(cfg_we || imem_we || txf_push || rxf_pop || exec_req ||
+                                     step || restart));
+
+  // shadow of the instruction memory: the formal SRAM model also starts all zero
+  reg [31:0] f_mem [0:255];
+  integer f_i;
+  initial for (f_i = 0; f_i < 256; f_i = f_i + 1) f_mem[f_i] = 32'h0;
+  always @(posedge clk) if (host_wr) f_mem[imem_addr[7:0]] <= imem_wdata;
+
+  always @(posedge clk) if (f_past && rst_n) begin
+    // FIFO bounds and legal fetch state
+    assert (tx_cnt <= 3'd4);
+    assert (rx_cnt <= 3'd4);
+    assert (fst != 2'd3);
+    assert (osr_cnt <= 6'd32 && isr_cnt <= 6'd32);
+    // fetch pipeline: the program instruction register holds imem[pc] whenever an
+    // instruction can issue; in LOAD the SRAM output is imem[pc]; in FULL it is imem[fa]
+    if (ready)            assert (prog_ir == f_mem[pc]);
+    if (fst == F_LOAD)    assert (imem_dout == f_mem[pc]);
+    if (fst == F_FULL)    assert (imem_dout == f_mem[fa]);
+    // a host EXEC runs for exactly one clock, and the program instruction comes back
+    if (f_past && $past(exec_valid) && !exec_valid && $past(rst_n) && ready)
+      assert (ir == f_mem[pc]);
+  end
+`endif
+
 endmodule

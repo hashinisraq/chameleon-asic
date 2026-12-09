@@ -148,7 +148,7 @@ next instruction is due on the next clock (divider 1 and delay 0); see section 4
 - Macro inputs: A_DLY tied high, BIST ports tied off, as in the example. The address is the
   predicted next PC, or the redirect target; the output goes into the instruction register.
 - SRAM clock-to-output from the liberty files: 6.4 ns slow corner, 3.8 ns typical. Sign-off
-  at 50 MHz (CLOCK_PERIOD 20) for now; 60 MHz is the target once the critical path is shorter.
+  at 50 MHz (CLOCK_PERIOD 20); 60 MHz misses by 3.76 ns at the slow corner (run 13).
 - Macros: 3 x 49,500 um2. Placement density target 60 %.
 - First GDS run (60 % density) failed in global placement (GPL-0302: not enough free area).
   Fix: the CRC unit absorbs at most 8 bits per instruction instead of 32 (its 32-step
@@ -243,6 +243,9 @@ next instruction is due on the next clock (divider 1 and delay 0); see section 4
 
 ## 8. Verification
 
+The full write-up, with formal checks, coverage and mutation testing, is
+[verification.md](verification.md). Summary of the simulation tests:
+
 - Golden model `model/sim.py` (cycle accurate), assembler `model/asm.py`, self-tests.
 - Lockstep (`verif/`): the RTL with the IHP SRAM behavioral model against the model,
   compared every clock (pins, flags, host reads, every engine register).
@@ -256,14 +259,11 @@ next instruction is due on the next clock (divider 1 and delay 0); see section 4
   - Three v1 programs at once against reference devices: I2C controller with a
     clock-stretching I2C target, UART RX, SPI mode 0 loopback.
   - Random programs over all 256 words, random config, pins and host traffic.
-- Deliberate fetch bugs, each caught: no prefetch hit (every jump redirects); unconditional
-  JMP not predicted, in FULL or after LOAD; pending issue dropped; IMEM write not emptying
-  the pipeline; program instruction not restored after EXEC, or saved wrongly for back-to-back
-  EXECs or an EXEC during LOAD.
+- Deliberate bugs: `verif/mutate.py` (15 RTL mutants, all caught), see verification.md.
 - Full chip through the SPI port (`test/`, RTL and gate level): debug burst, FIFO bursts
   with an aborted word and reads past the end, UART from a TX burst, SCK at clk/6, host
-  driver frames replayed byte by byte. A deliberate SPI bug (prefetch before the RX pop
-  takes effect) is caught.
+  driver frames replayed byte by byte, RX reads while words arrive at every phase of a
+  read word.
 - v1 protocol suite on the model (`model/test_protocols.py`, 44 tests) and host driver
   tests (`host/test_host.py`), see sections 9 and 10.
 

@@ -126,4 +126,61 @@ module cham_host_spi (
     end
   end
 
+`ifdef FORMAL
+  // formal properties (formal/run.sh): proved for all depths with k-induction
+  reg f_past = 1'b0;
+  always @(posedge clk) f_past <= 1'b1;
+  always @(*) if (!f_past) assume (!rst_n);
+  always @(posedge clk) if (f_past && rst_n) begin
+    // at most one host transaction per clock, never two in a row
+    if ($past(rst_n)) assert (!(h_valid && $past(h_valid)));
+    // a transaction only completes a data word after a full header in this frame
+    if (h_valid) assert ($past(hdr_done) && $past(cs_active));
+    // bit counters stay in range: 16 header bits, then 32-bit words
+    assert (hdr_done || bitcnt <= 5'd15);
+    // the prefetch load comes exactly 2 clocks after a header or word completes
+    if ($past(rst_n)) assert (load == $past(load0));
+    // ADDR changes only when a header is taken, or after a word of a burst command
+    if ($past(rst_n) && addr != $past(addr))
+      assert ($past(f_hdr_cap) ||
+              ($past(f_word_end) && (cmd == WR_IMEM || cmd == WR_CFG || cmd == RD_DBG)));
+  end
+  wire f_step     = !cs_fall && cs_active && sck_rise;
+
+  // independent model of the frame: bits since CS_N fell (0-15 header, then 16-47 repeat
+  // for every 32-bit word) and the last 32 MOSI bits sampled
+  reg [5:0]  f_n;
+  reg [31:0] f_sr;
+  always @(posedge clk) begin
+    if (!rst_n) begin
+      f_n <= 6'd0; f_sr <= 32'h0;
+    end else begin
+      if (cs_fall) f_n <= 6'd0;
+      else if (f_step) begin
+        f_n  <= (f_n == 6'd47) ? 6'd16 : f_n + 6'd1;
+        f_sr <= {f_sr[30:0], mosi_s[1]};
+      end
+    end
+  end
+  always @(posedge clk) if (f_past && rst_n) begin
+    assert (f_n <= 6'd47);
+    assert (hdr_done == (f_n >= 6'd16));
+    assert (bitcnt == (hdr_done ? f_n - 6'd16 : f_n));
+    assert (sr == f_sr[30:0]);
+    if ($past(rst_n)) begin
+      // a header is decoded from exactly the 16 bits after CS_N fell
+      if ($past(f_hdr_cap)) assert ({cmd, eng, addr} == f_sr[15:0]);
+      // a transaction is exactly the 32 bits of one data word
+      if (h_valid) assert ($past(f_n) == 6'd47 && $past(f_step) && h_data == f_sr);
+      // a word completes as a transaction, except an RD_RXF whose prefetch saw an empty
+      // FIFO: that read returned 0, so it must not pop
+      if ($past(f_word_end)) assert (h_valid == ($past(cmd) != RD_RXF || $past(rx_ok)));
+      if (h_valid && h_cmd == RD_RXF) assert ($past(rx_ok));
+      if ($past(load)) assert (rx_ok == $past(pk_rx_nempty));
+    end
+  end
+  wire f_hdr_cap  = f_step && !hdr_done && bitcnt == 5'd15;
+  wire f_word_end = f_step && hdr_done && bitcnt == 5'd31;
+`endif
+
 endmodule

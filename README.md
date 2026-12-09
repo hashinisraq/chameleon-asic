@@ -23,6 +23,8 @@ protocol is a program, loaded over SPI, so the chip can learn protocols after it
 - Python host driver (MicroPython compatible) with ready-made UART, SPI and I2C drivers
 
 - Specification: [docs/spec.md](docs/spec.md)
+- Verification write-up: [docs/verification.md](docs/verification.md)
+- Use of AI: [docs/ai_usage.md](docs/ai_usage.md)
 - Datasheet (Tiny Tapeout): [docs/info.md](docs/info.md)
 - GDS viewer: the repository's GitHub Pages site, after a gds run
 
@@ -31,10 +33,10 @@ protocol is a program, loaded over SPI, so the chip can learn protocols after it
 | Phase | Content | State |
 |---|---|---|
 | 1 | engine + SRAM fetch, core, golden model, assembler, lockstep verification | done |
-| 2 | SPI host port with bursts, chip top, SRAM macros in the layout, first GDS | done, GDS in progress (see docs/spec.md §7) |
-| 3 | deep FIFOs and data buffers in SRAM, line coder and CRC extensions | |
+| 2 | SPI host port with bursts, chip top, SRAM macros in the layout, GDS | done: harden passes at 50 MHz locally; the official flow stops at the IR-drop report (Tiny Tapeout issue, see docs/spec.md §7) |
+| 3 | deep FIFOs and data buffers in SRAM | not planned for this tapeout (routing and timing are at their limit) |
 | 4 | protocol programs and tests, host driver | done: v1 suite 44 of 44, USB full speed TX and CRC-32 framed TX (new), host driver with drivers for both; 10BASE-T left out (host link slower than 10 Mbit/s, frame larger than the FIFO) |
-| 5 | formal, coverage, mutation, sigrok, playground, write-up | |
+| 5 | formal, coverage, mutation, write-up | done: SPI port proved by induction, engine bounded check, 92 % functional coverage, 15 of 15 mutants caught, docs/verification.md, docs/ai_usage.md |
 
 ## Verification
 
@@ -47,12 +49,15 @@ protocol is a program, loaded over SPI, so the chip can learn protocols after it
 | Host driver frames replayed on the RTL SPI pins | pass |
 | I2C controller + UART RX + SPI on 3 engines at once, RTL vs model every clock | pass |
 | USB full speed TX + CRC-32 framed TX at CLKDIV 1, RTL vs model every clock | pass |
-| RTL (with the IHP SRAM model) vs golden model, compared every clock | 9 directed tests |
+| RTL (with the IHP SRAM model) vs golden model, compared every clock | 9 directed tests + random |
 | Random programs over all 256 words, random config (fractional dividers too), pins and host traffic | 12 seeds x 3,000 cycles per run, 0 mismatches |
 | Fetch pipeline: fixed PC trace (jumps, redirects, restart), STEP after IMEM writes, divider 1.5, EXEC through the IR | pass |
 | Deliberate fetch bugs (no prefetch hit, JMP not predicted, pending issue dropped, write not emptying the pipeline, EXEC save / restore) | all caught |
-| Full chip through the SPI port (`test/`): debug burst, FIFO bursts, UART, fast SCK, host driver frames | 5 of 5 |
-| Deliberate SPI bug (prefetch before the RX pop) | caught |
+| Full chip through the SPI port (`test/`): debug burst, FIFO bursts, UART, fast SCK, host driver frames, RX reads while words arrive | 6 of 6 |
+| Formal: SPI host port framing, transactions and RX pop rule (`formal/run.sh`) | proved for all depths (induction) |
+| Formal: engine FIFO bounds and fetch correctness (IR = imem[PC]) | no violation in 6 clocks from reset (bounded) |
+| Functional coverage of the random lockstep test (`verif/coverage.py`) | 145 of 157 points (92.4 %) |
+| Mutation testing: 15 deliberate RTL bugs (`verif/mutate.py`) | 15 of 15 caught |
 | Verilator `-Wall` lint, full chip | clean |
 | LibreLane, run 8 (local) | routing 0 DRC errors, LVS clean, 42.5 % standard-cell utilisation |
 | LibreLane, run 9 (local) | slow corner -7.14 ns at 50 MHz (paths start at the SRAM output), one net routed through an SRAM |
@@ -74,6 +79,9 @@ python3 model/test_new_protocols.py               # USB full speed, CRC-32 frame
 python3 host/test_host.py                         # host driver on the model
 cd verif && make                                  # RTL vs model lockstep
 cd ../test && make                                # full chip through SPI (RTL)
+cd .. && python3 verif/coverage.py                # functional coverage report
+python3 verif/mutate.py                           # mutation testing report
+bash formal/run.sh                                # formal checks (needs yosys)
 make TESTCASE=test_random_lockstep SEEDS=20 CYCLES=4000
 python3 model/asm.py programs/uart_tx.asm         # assemble a program
 ```
@@ -89,8 +97,9 @@ python3 model/asm.py programs/uart_tx.asm         # assemble a program
 | `host/` | `chameleon.py` host driver (SPI bursts; model and silicon transports), `drivers.py` UART / SPI / I2C / USB full speed / CRC-32 frame drivers, tests |
 | `programs/` | protocol programs (assembly) |
 | `tools/` | `check_sram_band.py`: SRAM LEF obstruction band vs real GDS Metal4 (IR-drop analysis) |
-| `verif/` | lockstep testbench (cocotb); `sram_model/` IHP SRAM behavioral model (Apache-2.0, IHP PDK Authors) |
-| `docs/` | `spec.md` specification, `info.md` datasheet page |
+| `verif/` | lockstep testbench (cocotb), `stimulus.py` random stimulus, `coverage.py`, `mutate.py` and their reports; `sram_model/` IHP SRAM behavioral model (Apache-2.0, IHP PDK Authors) |
+| `formal/` | `run.sh` formal checks (Yosys SAT), `sram_formal.v` SRAM model for formal |
+| `docs/` | `spec.md` specification, `verification.md` verification write-up, `ai_usage.md` use of AI, `info.md` datasheet page |
 
 ## Tiny Tapeout
 

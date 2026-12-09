@@ -190,6 +190,26 @@ async def test_fifo_bursts(dut):
 
 
 @cocotb.test()
+async def test_rx_read_while_words_arrive(dut):
+    """Long RD_RXF bursts while the engine pushes a word about every 1000 clocks, so most
+    read words start on an empty FIFO and words arrive at every phase of a read word. A read word that started on an empty FIFO
+    returns 0 and must not pop the word that arrives during it, so every pushed value is
+    read exactly once, in order."""
+    h = Host(dut)
+    await h.start()
+    n = 24
+    src = f"set x, {n}\nloop: mov isr, x\npush block [31]\njmp x--, loop [17]\nend: jmp end"
+    await h.load(1, assemble(src), clkdiv_int=20)       # reads much faster than pushes
+    await h.burst(CTRL, 0, 0, [(0b010 << 4) | 0b010])
+    got = []
+    for _ in range(150):
+        got += [v for v in await h.read(RD_RXF, 1, 0, 4) if v]
+        if len(got) > n:
+            break
+    assert got == list(range(n, 0, -1)), got
+
+
+@cocotb.test()
 async def test_uart_tx(dut):
     """A whole program and all config registers loaded in 2 bursts; UART bytes sent from
     one TX burst."""
