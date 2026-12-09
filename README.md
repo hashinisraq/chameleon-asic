@@ -33,7 +33,7 @@ protocol is a program, loaded over SPI, so the chip can learn protocols after it
 | 1 | engine + SRAM fetch, core, golden model, assembler, lockstep verification | done |
 | 2 | SPI host port with bursts, chip top, SRAM macros in the layout, first GDS | done, GDS in progress (see docs/spec.md §7) |
 | 3 | deep FIFOs and data buffers in SRAM, line coder and CRC extensions | |
-| 4 | protocol programs and tests (v1 set plus USB full speed, 10BASE-T), host driver | in progress: v1 suite 44 of 44 on the model, host driver done, 3 protocols at once in RTL lockstep |
+| 4 | protocol programs and tests, host driver | done: v1 suite 44 of 44, USB full speed TX and CRC-32 framed TX (new), host driver with drivers for both; 10BASE-T left out (host link slower than 10 Mbit/s, frame larger than the FIFO) |
 | 5 | formal, coverage, mutation, sigrok, playground, write-up | |
 
 ## Verification
@@ -42,10 +42,12 @@ protocol is a program, loaded over SPI, so the chip can learn protocols after it
 |---|---|
 | Model and assembler self-tests | 4 of 4 |
 | v1 protocol suite on the golden model (UART, SPI, I2C, JTAG, SWD, MDIO, CAN, USB LS, HDLC, DMX512, LIN, Modbus, ...) | 44 of 44 |
-| Host driver on the model (bursts, v1 word format, UART / SPI / I2C drivers) | 10 of 10 |
+| New protocols on the model: USB full speed TX (12 Mbit/s at 48 MHz), CRC-32 framed TX vs zlib | 3 of 3 |
+| Host driver on the model (bursts, v1 word format, UART / SPI / I2C / USB FS / CRC-32 frame drivers) | 11 of 11 |
 | Host driver frames replayed on the RTL SPI pins | pass |
 | I2C controller + UART RX + SPI on 3 engines at once, RTL vs model every clock | pass |
-| RTL (with the IHP SRAM model) vs golden model, compared every clock | 8 directed tests |
+| USB full speed TX + CRC-32 framed TX at CLKDIV 1, RTL vs model every clock | pass |
+| RTL (with the IHP SRAM model) vs golden model, compared every clock | 9 directed tests |
 | Random programs over all 256 words, random config (fractional dividers too), pins and host traffic | 12 seeds x 3,000 cycles per run, 0 mismatches |
 | Fetch pipeline: fixed PC trace (jumps, redirects, restart), STEP after IMEM writes, divider 1.5, EXEC through the IR | pass |
 | Deliberate fetch bugs (no prefetch hit, JMP not predicted, pending issue dropped, write not emptying the pipeline, EXEC save / restore) | all caught |
@@ -68,6 +70,7 @@ Requires Python 3.9+, Icarus Verilog and cocotb (Linux or WSL).
 ```bash
 python3 model/test_model.py                       # model + assembler
 python3 model/test_protocols.py                   # v1 protocol suite on the model
+python3 model/test_new_protocols.py               # USB full speed, CRC-32 frames
 python3 host/test_host.py                         # host driver on the model
 cd verif && make                                  # RTL vs model lockstep
 cd ../test && make                                # full chip through SPI (RTL)
@@ -83,8 +86,9 @@ python3 model/asm.py programs/uart_tx.asm         # assemble a program
 | `test/` | Tiny Tapeout full-chip tests through SPI (RTL and gate level), IHP SRAM model |
 | `librelane_plugin_sram_pdn.py`, `odb_stripes.py` | LibreLane step that powers the SRAM macros |
 | `model/` | `asm.py` assembler, `sim.py` cycle-accurate golden model, self-tests, `protocols.py` reference devices, `test_protocols.py` v1 protocol suite |
-| `host/` | `chameleon.py` host driver (SPI bursts; model and silicon transports), `drivers.py` UART / SPI / I2C drivers, tests |
+| `host/` | `chameleon.py` host driver (SPI bursts; model and silicon transports), `drivers.py` UART / SPI / I2C / USB full speed / CRC-32 frame drivers, tests |
 | `programs/` | protocol programs (assembly) |
+| `tools/` | `check_sram_band.py`: SRAM LEF obstruction band vs real GDS Metal4 (IR-drop analysis) |
 | `verif/` | lockstep testbench (cocotb); `sram_model/` IHP SRAM behavioral model (Apache-2.0, IHP PDK Authors) |
 | `docs/` | `spec.md` specification, `info.md` datasheet page |
 

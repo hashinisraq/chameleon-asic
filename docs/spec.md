@@ -233,6 +233,13 @@ next instruction is due on the next clock (divider 1 and delay 0); see section 4
   -3.76 ns on 398 paths, typ +3.86 ns, fast +7.70 ns; 583 routing DRC errors at SRAM 1
   and 7 LVS errors. Signed-off clock: 50 MHz. At the typical corner (1.2 V, 25 C) the
   analysis meets 60 MHz with 3.9 ns to spare; this is not a sign-off at 60 MHz.
+- GitHub gds run (official tt-gds-action, LibreLane 3.1.0rc1): fails at the IR-drop
+  report like dev8 (49 PSM-0043, PSM-0069); everything before it passes. Analysis
+  (`tools/check_sram_band.py`): the macro's VDD! Metal4 columns end at y 38.825 and its
+  VDDARRAY! columns start at y 45.465; the LEF has a Metal4 OBS rect over all 32 columns
+  at y 39.085-45.205, but the GDS has no Metal4 there. The stripes cross no real metal, so
+  the shorts come from the LEF abstraction. Reported on TT issue #1 and the TT Discord;
+  waiting for TT's answer on the accepted path (the LEF is not changed here).
 
 ## 8. Verification
 
@@ -281,6 +288,34 @@ All 44 v1 programs assemble unchanged. The v1 protocol test suite (`model/test_p
 - A restart costs one clock before the first instruction (one LOAD clock); a decoder that
   treats the reset level of a line as an edge sees it (`wiegand_decode` now starts at idle).
 
+## 9b. New protocols (Chameleon only)
+
+Written for Chameleon's 32-bit words and its fetch timing; `model/test_new_protocols.py`
+checks them with independent decoders, `verif/test_core.py` runs both in RTL lockstep
+(at CLKDIV 1, where taken jumps matter), and `host/drivers.py` has a driver for each.
+
+- **USB full speed TX** (`programs/usb_fs_tx.asm`, 8 instructions): 12 Mbit/s at
+  f_clk = 48 MHz, CLKDIV 1, 4 ticks per bit, no fractional jitter. NRZI and bit stuffing
+  in the line coder. The host sends the line bit count first (stuffed bits included,
+  computed by the driver), so the bit loop is `out pins, 1` + `jmp x--, bit [2]`: the
+  jump's delay hides the taken-jump clock, and the loop never has to test the FIFO.
+  EOP is SE0 for 2 bits then J.
+- **Framed serial with a hardware CRC-32 trailer** (`programs/crc32_frame_tx.asm`,
+  15 instructions): DATA / CLK / FRAME, LSB first, any CLKDIV. The CRC unit (poly
+  0x04C11DB7, init all ones) runs over the payload; the trailer is `~crc` bit-reversed,
+  i.e. the zlib / Ethernet CRC-32 sent little endian. The receiver's CRC-32 over payload
+  and trailer gives the residue 0x2144DF1C.
+- **Host link bandwidth.** The SPI host port carries at most about f_clk / 10 bit/s of FIFO
+  data (SCK = f_clk / 8 plus the header), below 12 Mbit/s. So a USB packet, or a fast
+  CRC frame, must fit the 4-word TX FIFO: the driver pauses the engine (it waits at its
+  PULL between packets), writes the whole packet and resumes it without restart. USB:
+  SYNC, PID and up to 8 data bytes with CRC16, enough for tokens, handshakes and
+  low-speed-size data packets.
+- **10BASE-T is not included.** Its minimum frame (preamble to FCS, 72 bytes) is larger
+  than the TX FIFO and the host link is slower than 10 Mbit/s, so a frame cannot be
+  streamed. It would need a larger TX buffer (planned phase 3, a FIFO in spare SRAM
+  words), not a different program.
+
 ## 10. Host driver
 
 `host/chameleon.py` (MicroPython compatible): frames and bursts as in section 5,
@@ -293,6 +328,6 @@ only words that were there when the word started, address auto-increment).
   register); `read_all()` reads every waiting RX word in one burst; `debug_all()` reads
   all 8 debug registers in one burst.
 - `host/drivers.py`: UART TX / RX, SPI controller (modes 0-3), I2C controller, on the v1
-  programs with the v1 word format.
+  programs with the v1 word format; USB full speed TX and CRC-32 framed TX (section 9b).
 - Checked on the model (`host/test_host.py`) and on the RTL: `test/test.py` replays the
   driver's frames byte by byte on the SPI pins and decodes the replies with the driver.

@@ -164,6 +164,39 @@ def test_v1_word_format():
     assert emu.read_n(0, 2) == [0xA5, 0x3C]
 
 
+def test_usb_fs_and_crc32_frame_drivers():
+    """UsbFsTx at 48 MHz and Crc32FrameTx at CLKDIV 1 through the SPI frame protocol,
+    decoded from the pins with the independent decoders (model/protocols.py)."""
+    import zlib
+    from drivers import UsbFsTx, Crc32FrameTx
+    from protocols import usb_ls_decode, clocked_frames, usb_packet
+    import chameleon
+    import protocols
+    for d in ([], [0xFF] * 7, [0x80, 0x3F, 0x00]):            # helpers agree with the model
+        pk = usb_packet(0x3, d)
+        assert chameleon.usb_stuffed_bits(pk) == protocols.usb_stuffed_bits(pk)
+        assert chameleon.pack_lsb_words(pk) == protocols.pack_lsb_words(pk)
+    levels = []
+
+    def device(chip):
+        levels.append(chip.outputs()[0])
+        return 0, 0
+
+    emu = Chameleon(SimTransport(device=device))
+    usb = UsbFsTx(emu, 0, dm="uo0", f_clk=48000000)
+    frm = Crc32FrameTx(emu, 2, data="uo3", bit_rate=12000000, f_clk=48000000)
+    usb.send(0x3, [0xFF, 0xFF, 0x7E, 0x00, 0x3F, 0x80, 0x01, 0x02])   # 8 data bytes
+    usb.send(0x2)
+    frm.send(b"Chameleon!")
+    emu.wait(800)
+    j = next(i for i, v in enumerate(levels) if v & 3 == 2)    # from the first J (idle)
+    got = usb_ls_decode([(v & 1, (v >> 1) & 1) for v in levels[j:]], cpb=4)
+    assert [p for p, _ in got] == [usb_packet(0x3, [0xFF, 0xFF, 0x7E, 0x00, 0x3F, 0x80, 0x01,
+                                                    0x02])[1:], usb_packet(0x2)[1:]], got
+    frames = clocked_frames(levels, data_bit=3, clk_bit=4, frame_bit=5)
+    assert frames == [list(b"Chameleon!") + list(zlib.crc32(b"Chameleon!").to_bytes(4, "little"))], frames
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in list(globals().items()):

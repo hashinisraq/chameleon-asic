@@ -70,6 +70,33 @@ def clock_divider(f_clk, tick_hz):
     return div >> 8, div & 0xFF
 
 
+def pack_lsb_words(data):
+    """Bytes packed LSB first into 32-bit words (byte 0 in bits 7:0)."""
+    data = list(data)
+    out = []
+    for k in range(0, len(data), 4):
+        w = 0
+        for i, b in enumerate(data[k:k + 4]):
+            w |= (b & 0xFF) << (8 * i)
+        out.append(w)
+    return out
+
+
+def usb_stuffed_bits(data):
+    """Line bits of a USB packet (bytes LSB first, SYNC included) after bit stuffing."""
+    n = run = 0
+    for b in data:
+        for i in range(8):
+            n += 1
+            if (b >> i) & 1:
+                run += 1
+                if run == 6:
+                    n, run = n + 1, 0
+            else:
+                run = 0
+    return n
+
+
 # ------------------------------------------------------------------ frame format
 def encode_frame(cmd, eng=0, addr=0, words=()):
     """Bytes the host sends in one CS-low frame: header + 32-bit words, MSB first."""

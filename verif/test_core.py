@@ -465,6 +465,49 @@ async def test_three_protocols_lockstep(dut):
     assert [w & 0xFF for w in rx[2]] == spi_tx, [hex(w) for w in rx[2]]
 
 
+@cocotb.test()
+async def test_new_protocols_lockstep(dut):
+    """Chameleon-only programs, RTL vs model every clock: USB full-speed TX on engine 0 at
+    CLKDIV 1 (taken jumps with delay, 4 ticks per bit) and the CRC-32 framed TX on engine 2
+    at CLKDIV 1, checked with independent decoders and zlib.crc32."""
+    import zlib
+    from protocols import (usb_packet, usb_ls_decode, usb_fs_words, usb_stuffed_bits,
+                           crc32_frame_words, clocked_frames)
+    ls = Lockstep(dut)
+    await ls.reset()
+    await ls.load(0, prog("usb_fs_tx.asm"), clkdiv_int=1, out_base=5, set_base=5,
+                  set_count=2, out_shr=1, autopull=1, pull_thresh=0, linecode=2, stuff_n=6,
+                  lc_diff=1)
+    await ls.load(2, prog("crc32_frame_tx.asm"), clkdiv_int=1, out_base=9, out_count=1,
+                  side_base=10, set_base=11, set_count=1, out_shr=1, autopull=1,
+                  pull_thresh=0, crc_poly=0x04C11DB7, crc_init=0xFFFFFFFF, crc_width=0)
+    await ls.ctrl(0b101, 0b101)
+    usb = [usb_packet(0x3, [0xFF, 0xFF, 0x7E, 0x01]), usb_packet(0x2)]
+    usb_q = [(0, usb_fs_words(usb[0])), (4 * (usb_stuffed_bits(usb[0]) + 3) + 30,
+                                         usb_fs_words(usb[1]))]
+    pay = [list(b"Chameleon"), [0xA5] * 5]
+    crc_q = [(0, crc32_frame_words(pay[0])), (4 * (8 * 9 + 40) + 30, crc32_frame_words(pay[1]))]
+    todo = {0: [], 2: []}
+    levels = []
+    for cyc in range(1500):
+        for e, q in ((0, usb_q), (2, crc_q)):
+            if q and q[0][0] <= cyc:
+                todo[e] += q.pop(0)[1]
+        op = None
+        for e in (0, 2):
+            if todo[e] and len(ls.model.eng[e].txf) < 4:
+                op = (WR_TXF, e, 0, todo[e].pop(0))
+                break
+        await ls.cycle(op)
+        levels.append(ls.model.outputs()[0])
+    got = usb_ls_decode([(v & 1, (v >> 1) & 1) for v in levels[2:]], cpb=4)
+    assert [p for p, _ in got] == [p[1:] for p in usb], got
+    frames = clocked_frames(levels, data_bit=4, clk_bit=5, frame_bit=6)
+    assert [f[:-4] for f in frames] == pay, frames
+    assert all(bytes(f[-4:]) == zlib.crc32(bytes(p)).to_bytes(4, "little")
+               for p, f in zip(pay, frames)), frames
+
+
 # ============================== random ==============================
 def rand_word(rng, lc_heavy):
     w = rng.getrandbits(32)

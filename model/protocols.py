@@ -1500,3 +1500,55 @@ def rc5_decode(durations):
     bits = bits[:14]
     assert bits[:2] == [1, 1]
     return sum(bits[3 + k] << (4 - k) for k in range(5)), sum(bits[8 + k] << (5 - k) for k in range(6)), bits[2]
+
+
+# ============================================================ Chameleon-only protocols
+def pack_lsb_words(data):
+    """Bytes packed LSB first into 32-bit words (byte 0 in bits 7:0)."""
+    data = list(data)
+    return [sum(b << (8 * i) for i, b in enumerate(data[k:k + 4]))
+            for k in range(0, len(data), 4)]
+
+
+def usb_stuffed_bits(data):
+    """Line bits of a USB packet (bytes LSB first, SYNC included) with stuffing: a 0 after
+    every 6 ones in a row, also after the last data bit."""
+    n = run = 0
+    for b in data:
+        for i in range(8):
+            n += 1
+            if (b >> i) & 1:
+                run += 1
+                if run == 6:
+                    n, run = n + 1, 0
+            else:
+                run = 0
+    return n
+
+
+def usb_fs_words(pkt):
+    """TX words for usb_fs_tx.asm: line bit count - 1, then the bytes."""
+    return [usb_stuffed_bits(pkt) - 1] + pack_lsb_words(pkt)
+
+
+def crc32_frame_words(payload):
+    """TX words for crc32_frame_tx.asm: payload bit count - 1, then the payload."""
+    return [8 * len(payload) - 1] + pack_lsb_words(payload)
+
+
+def clocked_frames(levels, data_bit=0, clk_bit=1, frame_bit=2):
+    """Independent receiver for crc32_frame_tx.asm: DATA sampled on CLK rising edges while
+    FRAME is high, LSB first. Returns the frames as byte lists."""
+    frames, bits, prev_clk, in_frame = [], [], 0, False
+    for v in levels:
+        frame, clk = (v >> frame_bit) & 1, (v >> clk_bit) & 1
+        if frame and not in_frame:
+            bits, in_frame = [], True
+        if in_frame and clk and not prev_clk:
+            bits.append((v >> data_bit) & 1)
+        if in_frame and not frame:
+            frames.append([sum(bits[k + i] << i for i in range(8))
+                           for k in range(0, len(bits) - 7, 8)])
+            in_frame = False
+        prev_clk = clk
+    return frames
