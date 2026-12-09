@@ -29,7 +29,7 @@ model side by side and stops at the first clock where any of these differ:
 - the value of every host read (RX FIFO, status, debug registers);
 - every engine register: PC, X, Y, OSR, ISR, counters, CRC, delay, FIFO counts, flags.
 
-Directed lockstep tests (10):
+Directed lockstep tests (11):
 
 | Test | What it targets |
 |---|---|
@@ -42,9 +42,10 @@ Directed lockstep tests (10):
 | `test_fetch_pipeline` | a fixed PC trace at divider 1 (prefetch hits, redirects, restart), STEP right after IMEM writes, WRAP rewritten while running, EXEC through the instruction register, divider 1.5 |
 | `test_three_protocols_lockstep` | I2C controller with a clock-stretching target, UART RX and SPI loopback on the 3 engines at once |
 | `test_new_protocols_lockstep` | USB full-speed TX and CRC-32 framed TX at divider 1 |
+| `test_batch2_protocols_lockstep` | MIL-STD-1553, S/PDIF and the SD card command line (card model on a bidirectional pin) at once |
 | `test_random_lockstep` | random programs over all 256 words, random config, random pins, random host traffic on all engines; 12 seeds x 3,000 clocks |
 
-Result: **10 of 10 pass, 0 mismatches** over about 46,000 random clocks plus the
+Result: **11 of 11 pass, 0 mismatches** over about 46,000 random clocks plus the
 directed tests.
 
 ## 3. Protocol level
@@ -61,7 +62,17 @@ from the model:
 - **New in Chameleon, 3 tests:** USB full-speed TX at 12 Mbit/s, decoded by the USB
   receiver with NRZI, destuffing and EOP checks; framed serial with a hardware CRC-32
   trailer, compared with `zlib.crc32` and the CRC-32 residue.
-- **Host driver, 11 tests:** `host/chameleon.py` and `host/drivers.py` run through the same
+- **Batch 2, 13 tests** (`model/test_more_protocols.py`): ARINC 429, MIL-STD-1553, SENT,
+  DCC, Sony SIRC, RC-6, PDM microphone, HD44780 LCD, Qi, S/PDIF, SD card command line,
+  BiSS-C, HDMI-CEC. The checks are device models and decoders with timing:
+  - SENT CRC-4 uses the J2716 table method;
+  - the SD card model checks every command's CRC-7 and answers with CRC-7;
+  - the BiSS-C encoder model computes CRC-6, and a corrupted frame is detected;
+  - the HD44780 model checks E pulse width and execution times. It found a missing data
+    hold time after E in the first version of the program.
+  - The CEC follower checks bit periods and acknowledges only when addressed.
+  - The S/PDIF receiver checks preambles, parity and a transition at every bit boundary.
+- **Host driver, 13 tests:** `host/chameleon.py` and `host/drivers.py` run through the same
   SPI frame semantics as the RTL. The driver's byte frames are also replayed on the RTL's
   SPI pins (`test/test.py::test_host_driver_frames`).
 
@@ -223,6 +234,7 @@ suites; the result is in `verif/mutation_report.md`. The 15 mutants cover:
 python3 model/test_model.py                 # model and assembler
 python3 model/test_protocols.py             # v1 protocol suite (44)
 python3 model/test_new_protocols.py         # USB full speed, CRC-32 frames
+python3 model/test_more_protocols.py        # protocol batch 2 (13)
 python3 host/test_host.py                   # host driver
 cd verif && SEEDS=12 make && cd ..          # RTL vs model lockstep (default SEEDS=6)
 cd test && make && cd ..                    # full chip through the SPI pins

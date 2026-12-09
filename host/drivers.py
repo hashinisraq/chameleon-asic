@@ -231,3 +231,271 @@ class Crc32FrameTx:
             _send_whole(self.emu, self.eng, words)
         else:
             self.emu.write(self.eng, words)
+
+
+# ====================================================================== protocol batch 2
+def _pack_bits(bits):
+    bits = list(bits) + [0] * (-len(bits) % 32)
+    out = []
+    for k in range(0, len(bits), 32):
+        w = 0
+        for i in range(32):
+            w |= bits[k + i] << i
+        out.append(w)
+    return out
+
+
+def _divf(f_clk, tick_hz, minimum=1):
+    i, f = clock_divider(f_clk, tick_hz)
+    if i < minimum:
+        raise ChameleonError("tick rate %.0f Hz is too fast for f_clk %.0f Hz" % (tick_hz, f_clk))
+    return {"clkdiv_int": i, "clkdiv_frac": f}
+
+
+def arinc429_word(label, sdi, data, ssm):
+    """32-bit ARINC 429 word in transmission order (label MSB first, odd parity)."""
+    bits = [(label >> (7 - i)) & 1 for i in range(8)] + [(sdi >> i) & 1 for i in range(2)]
+    bits += [(data >> i) & 1 for i in range(19)] + [(ssm >> i) & 1 for i in range(2)]
+    bits.append((sum(bits) + 1) & 1)
+    w = 0
+    for i, b in enumerate(bits):
+        w |= b << i
+    return w
+
+
+class Arinc429Tx:
+    """ARINC 429 transmitter (programs/arinc429_tx.asm): A on `a`, B on the next pin."""
+
+    def __init__(self, emu, eng, a="uo0", bit_rate=100000, f_clk=50000000, programs=None):
+        self.emu, self.eng = emu, eng
+        p = pin(a)
+        emu.load(eng, _lib(programs)("arinc429_tx"), set_base=p, set_count=2, out_base=p,
+                 linecode=1, lc_diff=1, out_shr=1, **_divf(f_clk, 8 * bit_rate, 2))
+        emu.start(eng)
+
+    def send(self, label, sdi, data, ssm):
+        self.emu.write(self.eng, arinc429_word(label, sdi, data, ssm))
+
+
+def mil1553_stream(message):
+    bits = []
+    for sync, data in message:
+        h = 2 if sync == "C" else 1
+        bits += [h & 1, h >> 1] + [(data >> (15 - i)) & 1 for i in range(16)]
+        bits.append((bin(data & 0xFFFF).count("1") + 1) & 1)
+    return _pack_bits(bits + [0, 0])
+
+
+class Mil1553Tx:
+    """MIL-STD-1553 bus controller transmitter (programs/mil1553_tx.asm): TXB on `txb`,
+    TXA on the next pin; f_clk a multiple of 8 MHz times 2 or more (48 MHz: CLKDIV 6)."""
+
+    def __init__(self, emu, eng, txb="uo0", f_clk=48000000, programs=None):
+        self.emu, self.eng = emu, eng
+        p = pin(txb)
+        emu.load(eng, _lib(programs)("mil1553_tx"), out_base=p, set_base=p, set_count=2,
+                 linecode=3, lc_diff=1, out_shr=1, autopull=1, pull_thresh=0,
+                 **_divf(f_clk, 8000000, 2))
+        emu.start(eng)
+
+    def send(self, message):
+        """message: [('C' or 'D', 16-bit word)]: the words go out back to back."""
+        self.emu.write(self.eng, mil1553_stream(message))
+
+
+class SentTx:
+    """SENT (SAE J2716) transmitter (programs/sent_tx.asm), 3 us ticks by default."""
+
+    def __init__(self, emu, eng, out="uo0", tick_us=3.0, f_clk=50000000, programs=None):
+        self.emu, self.eng = emu, eng
+        emu.load(eng, _lib(programs)("sent_tx"), set_base=pin(out), set_count=1, out_shr=0,
+                 crc_poly=0xD, crc_width=4, crc_init=0x3, **_divf(f_clk, 1e6 / tick_us, 2))
+        emu.start(eng)
+
+    def send(self, status, nibbles):
+        w = status & 0xF
+        for nb in nibbles:
+            w = (w << 4) | (nb & 0xF)
+        self.emu.write(self.eng, w << 4)
+
+
+class DccTx:
+    """DCC command station (programs/dcc_tx.asm): rail A on `rail_a`, B on the next pin."""
+
+    def __init__(self, emu, eng, rail_a="uo0", f_clk=50000000, programs=None):
+        self.emu, self.eng = emu, eng
+        emu.load(eng, _lib(programs)("dcc_tx"), set_base=pin(rail_a), set_count=2, out_shr=1,
+                 autopull=1, pull_thresh=0, **_divf(f_clk, 250000, 2))
+        emu.start(eng)
+
+    def send(self, address, data):
+        body = [address] + list(data)
+        err = 0
+        for b in body:
+            err ^= b
+        bits = [1] * 16
+        for b in body + [err]:
+            bits += [0] + [(b >> (7 - i)) & 1 for i in range(8)]
+        bits.append(1)
+        bits += [1] * (-len(bits) % 32)
+        self.emu.write(self.eng, _pack_bits(bits))
+
+
+def spdif_subframe_bits(pre, sample, v=0, u=0, c=0, aux=0):
+    flags = {"B": [0, 0, 1, 1, 1, 0, 0], "M": [0, 0, 1, 0, 0, 1, 1], "W": [0, 0, 1, 0, 1, 1, 0]}
+    slots = [(aux >> i) & 1 for i in range(4)] + [(sample >> i) & 1 for i in range(20)]
+    slots += [v, u, c]
+    slots.append(sum(slots) & 1)
+    return flags[pre] + slots
+
+
+class SpdifTx:
+    """S/PDIF transmitter (programs/spdif_tx.asm). f_clk = 49.152 MHz gives exact 48 kHz
+    (CLKDIV 2); other clocks use a fractional divider (some jitter)."""
+
+    def __init__(self, emu, eng, out="uo0", rate=48000, f_clk=49152000, programs=None):
+        self.emu, self.eng, self.frame = emu, eng, 0
+        emu.load(eng, _lib(programs)("spdif_tx"), out_base=pin(out), out_count=1, out_shr=1,
+                 autopull=1, pull_thresh=0, **_divf(f_clk, rate * 128 * 4, 2))
+        emu.start(eng)
+
+    def play(self, frames):
+        """frames: [(left, right)] 20-bit samples; channel status bits are 0."""
+        bits = []
+        for left, right in frames:
+            bits += spdif_subframe_bits("B" if self.frame % 192 == 0 else "M", left)
+            bits += spdif_subframe_bits("W", right)
+            self.frame += 1
+        self.emu.write(self.eng, _pack_bits(bits))
+
+
+class QiTx:
+    """Qi receiver-to-transmitter packets (programs/qi_tx.asm), 2 kbit/s."""
+
+    def __init__(self, emu, eng, out="uo0", f_clk=50000000, programs=None):
+        self.emu, self.eng = emu, eng
+        emu.load(eng, _lib(programs)("qi_tx"), out_base=pin(out), out_count=1, out_shr=1,
+                 autopull=1, pull_thresh=0, **_divf(f_clk, 16000, 2))
+        emu.start(eng)
+
+    def send(self, header, message, preamble=11):
+        chk = header
+        for m in message:
+            chk ^= m
+        bits = [1] * preamble
+        for b in [header] + list(message) + [chk]:
+            d = [(b >> i) & 1 for i in range(8)]
+            bits += [0] + d + [(sum(d) + 1) & 1, 1]
+        self.emu.write(self.eng, [len(bits) - 1] + _pack_bits(bits))
+
+
+class SdCommand:
+    """SD card command line (programs/sd_cmd.asm): CLK on `clk`, CMD on a uio pin with a
+    pull-up. 400 kHz identification clock by default."""
+
+    def __init__(self, emu, eng, clk="uo0", cmd="uio0", clk_hz=400000, f_clk=50000000,
+                 programs=None):
+        self.emu, self.eng = emu, eng
+        c = pin(cmd)
+        emu.load(eng, _lib(programs)("sd_cmd"), side_base=pin(clk), out_base=c, out_count=1,
+                 set_base=c, set_count=1, in_base=c, jmp_pin=c, out_shr=0, in_shr=0,
+                 crc_poly=0x09, crc_width=7, crc_init=0, **_divf(f_clk, 4 * clk_hz, 2))
+        emu.start(eng)
+
+    def command(self, index, arg, response=True):
+        """Send CMDindex; returns None, or (response index, 32-bit content, CRC ok)."""
+        self.emu.write(self.eng, [((0x40 | index) << 24) | (int(response) << 23), arg])
+        if not response:
+            return None
+        head, content, crc_end, computed = self.emu.read_n(self.eng, 4)
+        ok = (crc_end >> 1) == computed and crc_end & 1
+        return (head >> 24) & 0x3F, content, bool(ok)
+
+
+class BissC:
+    """BiSS-C master (programs/biss_c.asm): MA on `ma`, SLO on `slo`."""
+
+    def __init__(self, emu, eng, ma="uo0", slo="ui3", ma_hz=1000000, f_clk=50000000,
+                 programs=None):
+        self.emu, self.eng = emu, eng
+        s = pin(slo)
+        emu.load(eng, _lib(programs)("biss_c"), side_base=pin(ma), in_base=s, jmp_pin=s,
+                 in_shr=0, crc_snoop_in=1, crc_poly=0x03, crc_width=6, crc_init=0,
+                 **_divf(f_clk, 4 * ma_hz, 2))
+        emu.start(eng)
+
+    def read(self, nbits):
+        """One position read: (position, nE, nW, CRC ok)."""
+        self.emu.write(self.eng, nbits - 1)
+        position, ew_crc, computed = self.emu.read_n(self.eng, 3)
+        return (position, (ew_crc >> 7) & 1, (ew_crc >> 6) & 1,
+                computed == (~ew_crc) & 0x3F)
+
+
+class CecInitiator:
+    """HDMI-CEC initiator (programs/hdmi_cec.asm) on a uio pin with the bus pull-up."""
+
+    def __init__(self, emu, eng, cec="uio0", f_clk=50000000, programs=None):
+        self.emu, self.eng = emu, eng
+        p = pin(cec)
+        emu.load(eng, _lib(programs)("hdmi_cec"), set_base=p, set_count=1, in_base=p,
+                 out_shr=1, in_shr=1, **_divf(f_clk, 20000, 2))
+        emu.start(eng)
+
+    def send(self, blocks):
+        """Send a message (header byte first); returns one ACK flag per block (True =
+        acknowledged by a directly addressed follower)."""
+        words = []
+        for k, b in enumerate(blocks):
+            bits = [1 if k == 0 else 0] + [(b >> (7 - i)) & 1 for i in range(8)]
+            bits.append(1 if k == len(blocks) - 1 else 0)
+            w = 0
+            for i, v in enumerate(bits):
+                w |= v << i
+            words.append(w)
+        self.emu.write(self.eng, words)
+        return [not (w >> 31) for w in self.emu.read_n(self.eng, len(blocks), timeout=10 ** 6)]
+
+
+class Hd44780Lcd:
+    """HD44780 character LCD in 4-bit mode (programs/hd44780.asm): D4-D7 and RS on 5
+    consecutive pins from `d4`, E on `e`. 1 us ticks."""
+
+    def __init__(self, emu, eng, d4="uo0", e="uo5", f_clk=50000000, programs=None):
+        self.emu, self.eng = emu, eng
+        emu.load(eng, _lib(programs)("hd44780"), out_base=pin(d4), out_count=5,
+                 side_base=pin(e), out_shr=1, **_divf(f_clk, 1000000, 2))
+        emu.start(eng)
+
+    @staticmethod
+    def word(b, rs=0, single=False):
+        long_wait = 1 if (rs == 0 and b in (0x01, 0x02, 0x03)) else 0
+        return ((b >> 4) | (rs << 4) | ((b & 0xF) << 5) | (rs << 9) | (int(single) << 10)
+                | (long_wait << 11))
+
+    def init(self, lines=2):
+        w = [self.word(0x30, single=True)] * 3 + [self.word(0x20, single=True)]
+        w += [self.word(0x28 if lines == 2 else 0x20), self.word(0x0C), self.word(0x06),
+              self.word(0x01)]
+        self.emu.write(self.eng, w)
+
+    def goto(self, line, col=0):
+        self.emu.write(self.eng, self.word(0x80 | (0x40 * line + col)))
+
+    def write(self, text):
+        self.emu.write(self.eng, [self.word(ord(c), rs=1) for c in text])
+
+
+class PdmMicrophone:
+    """PDM microphone input (programs/pdm_mic.asm): CLK on `clk`, DATA on `data`."""
+
+    def __init__(self, emu, eng, clk="uo0", data="ui3", pdm_hz=3072000, f_clk=50000000,
+                 programs=None):
+        self.emu, self.eng = emu, eng
+        emu.load(eng, _lib(programs)("pdm_mic"), side_base=pin(clk), in_base=pin(data),
+                 in_shr=1, autopush=1, push_thresh=0, **_divf(f_clk, 2 * pdm_hz, 2))
+        emu.start(eng)
+
+    def read_bits(self, nwords):
+        """PDM samples, oldest first (32 per word)."""
+        return [(w >> i) & 1 for w in self.emu.read_n(self.eng, nwords) for i in range(32)]

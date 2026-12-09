@@ -519,6 +519,52 @@ async def test_new_protocols_lockstep(dut):
 
 
 # ============================== random ==============================
+@cocotb.test()
+async def test_batch2_protocols_lockstep(dut):
+    """Protocol batch 2 in RTL lockstep, three engines at once: MIL-STD-1553 (back-to-back
+    words, divider 2), S/PDIF (biphase mark, divider 2) and the SD card command line with
+    the card model on a bidirectional uio pin (CRC-7 checked both ways)."""
+    import protocols as P
+    ls = Lockstep(dut)
+    await ls.reset()
+    await ls.load(0, prog("mil1553_tx.asm"), clkdiv_int=2, out_base=5, set_base=5,
+                  set_count=2, linecode=3, lc_diff=1, out_shr=1, autopull=1, pull_thresh=0)
+    await ls.load(1, prog("spdif_tx.asm"), clkdiv_int=2, out_base=7, out_count=1, out_shr=1,
+                  autopull=1, pull_thresh=0)
+    await ls.load(2, prog("sd_cmd.asm"), clkdiv_int=2, side_base=8, out_base=12,
+                  out_count=1, set_base=12, set_count=1, in_base=12, jmp_pin=12, out_shr=0,
+                  in_shr=0, crc_poly=0x09, crc_width=7, crc_init=0)
+    await ls.ctrl(0b111, 0b111)
+    msg = [("C", 0x2862), ("D", 0xBEEF), ("D", 0x1234)]
+    frames = [((k * 0x1357) & 0xFFFFF, (k * 0x2468) & 0xFFFFF) for k in range(5)]
+    todo = {0: P.mil1553_stream(msg), 1: P.spdif_stream(frames),
+            2: [(0x48 << 24) | (1 << 23), 0x1AA, (0x77 << 24) | (1 << 23), 0]}
+    card = P.SdCard()
+    line, levels, rx = 1, [], []
+    for cyc in range(5200):
+        uo, uio_out, uio_oe = ls.model.outputs()
+        d = card.step((uo >> 3) & 1, line)
+        line = (uio_out & 1) if uio_oe & 1 else (1 if d is None else d)
+        op = None
+        if ls.model.eng[2].rxf:
+            op = (RD_RXF, 2, 0, 0)
+        else:
+            for e in (1, 0, 2):
+                if todo[e] and len(ls.model.eng[e].txf) < 4:
+                    op = (WR_TXF, e, 0, todo[e].pop(0))
+                    break
+        _, rd = await ls.cycle(op, uio=line)
+        if op is not None and op[0] == RD_RXF:
+            rx.append(rd)
+        levels.append(uo)
+    got = P.mil1553_decode([(v >> 1) & 1 for v in levels], [v & 1 for v in levels], 16)
+    assert [(s_, d_) for s_, d_, _, _ in got] == msg, got
+    sp = P.spdif_decode([(v >> 2) & 1 for v in levels], 8)
+    assert [x[2] for x in sp[:10]] == [v for f in frames for v in f], sp[:3]
+    assert card.cmds == [(8, 0x1AA), (55, 0)], card.cmds
+    assert len(rx) == 8 and rx[1] == 0x1AA and rx[3] == rx[2] >> 1 and rx[7] == rx[6] >> 1, rx
+
+
 from stimulus import rand_word, setup_ops, run_ops                # noqa: E402
 
 

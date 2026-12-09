@@ -1552,3 +1552,676 @@ def clocked_frames(levels, data_bit=0, clk_bit=1, frame_bit=2):
             in_frame = False
         prev_clk = clk
     return frames
+
+
+# ============================================================ more protocols (batch 2)
+def runs(levels):
+    """[(value, length)] of consecutive equal samples."""
+    out = []
+    for v in levels:
+        if out and out[-1][0] == v:
+            out[-1][1] += 1
+        else:
+            out.append([v, 1])
+    return [tuple(r) for r in out]
+
+
+# ---- ARINC 429
+def arinc429_word(label, sdi, data, ssm):
+    """32-bit ARINC 429 word in transmission order (bit 0 = ARINC bit 1, sent first):
+    label (octal number, MSB first), SDI, 19-bit data, SSM, odd parity."""
+    bits = [(label >> (7 - i)) & 1 for i in range(8)]                 # ARINC bits 1-8
+    bits += [(sdi >> i) & 1 for i in range(2)]                         # 9-10
+    bits += [(data >> i) & 1 for i in range(19)]                       # 11-29
+    bits += [(ssm >> i) & 1 for i in range(2)]                         # 30-31
+    bits.append((sum(bits) + 1) & 1)                                   # 32: odd parity
+    return sum(b << i for i, b in enumerate(bits))
+
+
+def arinc429_fields(w):
+    bits = [(w >> i) & 1 for i in range(32)]
+    label = sum(bits[i] << (7 - i) for i in range(8))
+    sdi = bits[8] | (bits[9] << 1)
+    data = sum(bits[10 + i] << i for i in range(19))
+    ssm = bits[29] | (bits[30] << 1)
+    return label, sdi, data, ssm, sum(bits) % 2 == 1
+
+
+def arinc429_decode(a, b, cpb):
+    """Independent ARINC 429 receiver from the A / B line samples (cpb samples per bit):
+    a bit starts when A or B goes high; a gap of more than 2 bit times ends a word.
+    Returns [(32-bit word in transmission order, gap before it in bits)]."""
+    words, bits, last, i, n = [], [], None, 1, len(a)
+    while i < n:
+        if (a[i] or b[i]) and not (a[i - 1] or b[i - 1]):
+            if last is not None and i - last > 2 * cpb:
+                if bits:
+                    words.append(bits)
+                bits = []
+            if not bits:
+                gap = (i - last) / cpb if last is not None else None
+                bits = [gap]
+            hi = i
+            while i < n and (a[i] or b[i]):
+                i += 1
+            assert abs((i - hi) - cpb / 2) <= 1, f"half bit of {i - hi} samples"
+            bits.append(1 if a[hi] else 0)
+            last = hi
+        i += 1
+    if bits:
+        words.append(bits)
+    return [(sum(v << k for k, v in enumerate(w[1:])), w[0]) for w in words]
+
+
+# ---- MIL-STD-1553
+def mil1553_parity(data):
+    return (bin(data & 0xFFFF).count("1") + 1) & 1                     # odd parity
+
+
+def mil1553_stream(message):
+    """TX words for mil1553_tx.asm from [(sync, data16)] with sync 'C' (command / status)
+    or 'D' (data): per word a 2-bit header then 16 data bits MSB first and odd parity,
+    then header 0 (end of message), packed LSB first into 32-bit words."""
+    bits = []
+    for sync, data in message:
+        h = 2 if sync == "C" else 1
+        bits += [h & 1, h >> 1]
+        bits += [(data >> (15 - i)) & 1 for i in range(16)] + [mil1553_parity(data)]
+    bits += [0, 0]
+    bits += [0] * (-len(bits) % 32)
+    return [sum(bits[k + i] << i for i in range(32)) for k in range(0, len(bits), 32)]
+
+
+def mil1553_decode(txa, txb, cpb):
+    """Independent MIL-STD-1553 receiver: bus level +1 / -1 / 0 from TXA / TXB. A sync is
+    a transition with 1.5 bit times of one polarity before it and of the other after it
+    (only syncs have runs that long on both sides; their outer edges may merge with the
+    neighbouring bits), then 17 Manchester bits (1 = + then -). Returns
+    [(sync 'C' / 'D', data, parity ok, sync start sample)]."""
+    lv = [(1 if p and not q else -1 if q and not p else 0) for p, q in zip(txa, txb)]
+    out, n, h = [], len(lv), cpb // 2
+    m = 3 * h
+    while m < n - 3 * h:
+        pol = lv[m - 1]
+        if (pol != 0 and lv[m] == -pol and all(v == pol for v in lv[m - 3 * h + 1:m])
+                and all(v == -pol for v in lv[m:m + 3 * h - 1])):
+            t0 = m + 3 * h
+            bits = []
+            for b in range(17):
+                s1 = lv[min(n - 1, t0 + b * cpb + h // 2)]
+                s2 = lv[min(n - 1, t0 + b * cpb + h + h // 2)]
+                assert s1 == -s2 and s1 != 0, f"bad Manchester bit {b} after sync at {m}"
+                bits.append(1 if s1 > 0 else 0)
+            data = sum(bits[k] << (15 - k) for k in range(16))
+            out.append(("C" if pol > 0 else "D", data, bits[16] == mil1553_parity(data),
+                        m - 3 * h))
+            m = t0 + 17 * cpb
+        else:
+            m += 1
+    return out
+
+
+# ---- SENT (SAE J2716)
+def sent_crc4(nibbles):
+    """J2716 CRC-4 by the standard's table method: seed 5, poly x^4 + x^3 + x^2 + 1, data
+    nibbles then one zero nibble (the 2010 recommended form)."""
+    table = []
+    for i in range(16):
+        c = i << 4                                       # i * x^4, reduced mod 0x1D
+        for b in range(7, 3, -1):
+            if c & (1 << b):
+                c ^= 0x1D << (b - 4)
+        table.append(c & 0xF)
+    cs = 5
+    for nb in nibbles:
+        cs = table[cs] ^ nb
+    return table[cs]
+
+
+def sent_word(status, data):
+    """TX word for sent_tx.asm: status and six data nibbles."""
+    w = status & 0xF
+    for nb in data:
+        w = (w << 4) | (nb & 0xF)
+    return w << 4
+
+
+def sent_decode(levels, tick):
+    """Independent SENT receiver: falling-edge to falling-edge intervals in ticks.
+    Returns [(status, [6 data nibbles], crc nibble)] for each frame after a 56-tick
+    calibration pulse; checks every low phase is 5 ticks."""
+    falls = [i for i in range(1, len(levels)) if levels[i - 1] and not levels[i]]
+    iv = [(falls[k + 1] - falls[k]) / tick for k in range(len(falls) - 1)]
+    for f in falls[:-1]:
+        low = next(j for j in range(f, len(levels)) if levels[j]) - f
+        assert abs(low / tick - 5) < 0.01, f"low phase {low / tick} ticks"
+    frames, k = [], 0
+    while k + 9 <= len(iv):
+        if abs(iv[k] - 56) < 0.01:
+            nib = [round(v) - 12 for v in iv[k + 1:k + 9]]
+            assert all(abs(v - round(v)) < 0.01 for v in iv[k + 1:k + 9])
+            frames.append((nib[0], nib[1:7], nib[7]))
+            k += 9
+        else:
+            k += 1
+    return frames
+
+
+# ---- DCC (NMRA)
+def dcc_packet(address, data):
+    """Packet bits: 16 preamble ones, then 0 + byte for address and each data byte, 0 + XOR
+    error byte, then the packet end bit 1. Bytes MSB first."""
+    body = [address] + list(data)
+    err = 0
+    for b in body:
+        err ^= b
+    bits = [1] * 16
+    for b in body + [err]:
+        bits += [0] + [(b >> (7 - i)) & 1 for i in range(8)]
+    return bits + [1]
+
+
+def dcc_words(bits):
+    """TX words for dcc_tx.asm (LSB first, last word padded with 1 bits)."""
+    bits = list(bits) + [1] * (-len(bits) % 32)
+    return [sum(bits[k + i] << i for i in range(32)) for k in range(0, len(bits), 32)]
+
+
+def dcc_decode(rail_a, us_per_sample):
+    """Independent DCC decoder: each bit is a high half then a low half on rail A;
+    55-61 us halves are 1, 95-9900 us halves are 0, unequal halves are an error.
+    Returns [(address, [data bytes], error byte ok)]."""
+    r = runs(rail_a)
+    while r and r[0][0] == 0:
+        r = r[1:]
+    bits = []
+    for k in range(0, len(r) - 1, 2):
+        (v1, n1), (v2, n2) = r[k], r[k + 1]
+        assert v1 == 1 and v2 == 0
+        t1, t2 = n1 * us_per_sample, n2 * us_per_sample
+        if 55 <= t1 <= 61 and 55 <= t2 <= 61:
+            bits.append(1)
+        elif 95 <= t1 <= 9900 and 95 <= t2 <= 9900:
+            bits.append(0)
+        else:
+            raise AssertionError(f"bad DCC halves {t1} / {t2} us")
+    pkts, i = [], 0
+    while i < len(bits):
+        ones = 0
+        while i < len(bits) and bits[i] == 1:
+            ones, i = ones + 1, i + 1
+        if i >= len(bits) or ones < 10:
+            i += 1
+            continue
+        body = []
+        while i + 9 <= len(bits) and bits[i] == 0:
+            body.append(sum(bits[i + 1 + j] << (7 - j) for j in range(8)))
+            i += 9
+        if i < len(bits) and bits[i] == 1 and len(body) >= 3:
+            err = 0
+            for b in body[:-1]:
+                err ^= b
+            pkts.append((body[0], body[1:-1], err == body[-1]))
+    return pkts
+
+
+# ---- IR: Sony SIRC and Philips RC-6 (on ir_tx.asm, mark/space words)
+def ir_words(runs_):
+    """ir_tx.asm words from [(mark 1 / space 0, carrier cycles)], merging equal neighbours."""
+    merged = []
+    for m, n in runs_:
+        if merged and merged[-1][0] == m:
+            merged[-1][1] += n
+        else:
+            merged.append([m, n])
+    return [(m << 15) | (n - 1) for m, n in merged]
+
+
+def ir_envelope(led, cycle, window):
+    """Mark / space envelope of the LED output, like an IR receiver module: mark while a
+    carrier pulse was seen within the last `window` samples (a little longer than the
+    carrier's low time). Returns [(mark 1 / space 0, length in carrier cycles)]."""
+    env, last = [], -10 ** 9
+    for t, v in enumerate(led):
+        if v:
+            last = t
+        env.append(1 if t - last < window else 0)
+    return [(v, n / cycle) for v, n in runs(env)]
+
+
+def sirc_words(cmd, addr):
+    """Sony SIRC 12-bit at 40 kHz (600 us unit = 24 cycles): header mark 4 units, space 1;
+    bits LSB first, 7-bit command then 5-bit address: 1 = mark 2 units, 0 = mark 1 unit,
+    each followed by a 1-unit space."""
+    u = 24
+    r = [(1, 4 * u), (0, u)]
+    for b in [(cmd >> i) & 1 for i in range(7)] + [(addr >> i) & 1 for i in range(5)]:
+        r += [(1, 2 * u if b else u), (0, u)]
+    return ir_words(r)
+
+
+def sirc_decode(env, unit=24):
+    """Independent SIRC decoder from the mark / space envelope (lengths in cycles)."""
+    marks = [n / unit for v, n in env if v]
+    spaces = [n / unit for v, n in env if not v][1:]               # after the header
+    assert abs(marks[0] - 4) < 0.1, f"SIRC header {marks[0]}"
+    assert all(abs(s - 1) < 0.1 for s in spaces[:11]), spaces
+    bits = []
+    for m in marks[1:13]:
+        assert abs(m - 1) < 0.1 or abs(m - 2) < 0.1, m
+        bits.append(1 if m > 1.5 else 0)
+    return sum(bits[i] << i for i in range(7)), sum(bits[7 + i] << i for i in range(5))
+
+
+def rc6_words(addr, cmd, toggle=0, t=16):
+    """Philips RC-6 mode 0 at 36 kHz (t = 444 us = 16 cycles): leader mark 6t / space 2t,
+    start bit 1, mode 000, trailer (toggle) bit of double width, 8-bit address and 8-bit
+    command MSB first. Manchester: 1 = mark then space, 0 = space then mark."""
+    r = [(1, 6 * t), (0, 2 * t)]
+
+    def bitm(b, w=1):
+        return [(1, w * t), (0, w * t)] if b else [(0, w * t), (1, w * t)]
+    r += bitm(1) + bitm(0) + bitm(0) + bitm(0) + bitm(toggle, 2)
+    for b in [(addr >> (7 - i)) & 1 for i in range(8)] + [(cmd >> (7 - i)) & 1 for i in range(8)]:
+        r += bitm(b)
+    while r[-1][0] == 0:
+        r.pop()
+    return ir_words(r)
+
+
+def rc6_decode(env, t=16):
+    """Independent RC-6 mode 0 decoder: envelope runs in units of t, then Manchester."""
+    env = list(env)
+    while env and env[0][0] == 0:
+        env.pop(0)
+    while env and env[-1][0] == 0:
+        env.pop()
+    halves = []
+    for v, n in env:
+        k = n / t
+        assert abs(k - round(k)) < 0.1, f"RC-6 run of {k} t"
+        halves += [v] * round(k)
+    while halves and halves[0] == 0:
+        halves.pop(0)
+    assert halves[:8] == [1] * 6 + [0] * 2, "RC-6 leader"
+    h = halves[8:] + [0] * 4
+    pos, bits = 0, []
+    for w in [1, 1, 1, 1, 2] + [1] * 16:
+        a, b = h[pos], h[pos + w]
+        assert all(x == a for x in h[pos:pos + w]) and all(x == b for x in h[pos + w:pos + 2 * w])
+        assert a != b, "RC-6 code violation"
+        bits.append(a)
+        pos += 2 * w
+    assert bits[0] == 1 and bits[1:4] == [0, 0, 0]
+    return (sum(bits[5 + i] << (7 - i) for i in range(8)),
+            sum(bits[13 + i] << (7 - i) for i in range(8)), bits[4])
+
+
+# ---- PDM microphone
+class PdmMic:
+    """PDM microphone model: a first-order sigma-delta modulator of a sine; the next bit is
+    put out on each rising clock edge (L/R = GND). Records every bit it puts out."""
+
+    def __init__(self, freq_per_clock=1 / 64.0, amp=0.6):
+        import math
+        self.math, self.f, self.amp = math, freq_per_clock, amp
+        self.n, self.acc, self.bit, self.prev_clk, self.sent = 0, 0.0, 0, 0, []
+
+    def step(self, clk):
+        if clk and not self.prev_clk:
+            x = self.amp * self.math.sin(2 * self.math.pi * self.f * self.n)
+            self.n += 1
+            self.acc += x - (1 if self.bit else -1)               # integrate the error
+            self.bit = 1 if self.acc >= 0 else 0
+            self.sent.append(self.bit)
+        self.prev_clk = clk
+        return self.bit
+
+
+def pdm_to_pcm(bits, window=32):
+    """Moving-average decimation (the simplest PDM filter), values in -1 .. 1."""
+    out = []
+    for k in range(0, len(bits) - window + 1, window // 2):
+        out.append(sum(2 * b - 1 for b in bits[k:k + window]) / window)
+    return out
+
+
+# ---- HD44780 character LCD
+class Hd44780:
+    """HD44780 controller model, 4-bit bus: latches RS and D7-D4 on the falling edge of E,
+    starts in 8-bit mode (only the high nibble is seen until function set 4-bit), keeps
+    DDRAM (lines at 0x00 and 0x40) and checks the timing: E high >= 230 ns, no write while
+    the previous instruction executes (37 us, clear / home 1.52 ms)."""
+
+    def __init__(self, ns_per_sample):
+        self.ns, self.t = ns_per_sample, 0
+        self.mode8, self.half, self.prev_e, self.e_rise = True, None, 0, 0
+        self.ddram, self.addr, self.busy_until = {}, 0, 0
+        self.display_on, self.lines2, self.log = False, False, []
+
+    def text(self, line):
+        base = 0x40 * line
+        return "".join(chr(self.ddram.get(base + i, 0x20)) for i in range(16))
+
+    def step(self, e, rs, nib):
+        self.t += self.ns
+        if e and not self.prev_e:
+            self.e_rise = self.t
+        if not e and self.prev_e:
+            assert self.t - self.e_rise >= 230, "E pulse too short"
+            self.latch(rs, nib)
+        self.prev_e = e
+
+    def latch(self, rs, nib):
+        if self.mode8:
+            self.execute(0, nib << 4)
+            return
+        if self.half is None:
+            self.half = (rs, nib)
+            return
+        rs0, hi = self.half
+        self.half = None
+        assert rs0 == rs, "RS changed between the two nibbles"
+        self.execute(rs, (hi << 4) | nib)
+
+    def execute(self, rs, b):
+        assert self.t >= self.busy_until, f"write while busy ({b:#x} at {self.t} ns)"
+        self.log.append((rs, b))
+        wait = 37000
+        if rs:
+            self.ddram[self.addr] = b
+            self.addr = (self.addr + 1) & 0x7F
+        elif b == 0x01:
+            self.ddram, self.addr, wait = {}, 0, 1520000
+        elif b & 0xFE == 0x02:
+            self.addr, wait = 0, 1520000
+        elif b & 0x80:
+            self.addr = b & 0x7F
+        elif b & 0x20:
+            if self.mode8 and not b & 0x10:
+                self.mode8 = False
+            self.lines2 = bool(b & 0x08)
+        elif b & 0x08:
+            self.display_on = bool(b & 0x04)
+        self.busy_until = self.t + wait
+
+
+def hd44780_word(b, rs=0, single=False):
+    """TX word for hd44780.asm; single = only the high nibble (8-bit-mode init writes)."""
+    long_wait = 1 if (rs == 0 and b in (0x01, 0x02, 0x03)) else 0
+    return ((b >> 4) | (rs << 4) | ((b & 0xF) << 5) | (rs << 9) | (int(single) << 10)
+            | (long_wait << 11))
+
+
+# ---- biphase mark: Qi and S/PDIF
+def bmc_cells(levels, cell):
+    """Cell levels sampled at the centre of each cell, from the first transition."""
+    t0 = next(i for i in range(1, len(levels)) if levels[i] != levels[i - 1])
+    return [levels[int(t0 + k * cell + cell / 2)] for k in range((len(levels) - t0) // cell)]
+
+
+def qi_byte_bits(b):
+    """Qi 11-bit byte: start 0, 8 data bits LSB first, odd parity, stop 1."""
+    data = [(b >> i) & 1 for i in range(8)]
+    return [0] + data + [(sum(data) + 1) & 1, 1]
+
+
+def qi_packet_bits(header, message, preamble=11):
+    chk = header
+    for m in message:
+        chk ^= m
+    bits = [1] * preamble
+    for b in [header] + list(message) + [chk]:
+        bits += qi_byte_bits(b)
+    return bits
+
+
+def qi_decode(levels, cell):
+    """Independent Qi receiver: biphase-mark decode (a transition at every bit boundary,
+    a 1 has one in the middle), then the preamble of ones, 11-bit bytes with start, odd
+    parity and stop checks, and the XOR checksum. Returns (header, [message bytes])."""
+    c = bmc_cells(levels, cell)
+    bits = []
+    for k in range(0, len(c) - 1, 2):
+        bits.append(1 if c[k] != c[k + 1] else 0)
+        if k + 2 < len(c) and c[k + 2] == c[k + 1]:
+            break                                       # no boundary transition: end
+    i = 0
+    while i < len(bits) and bits[i] == 1:
+        i += 1
+    assert i >= 4, f"short preamble ({i})"
+    out = []
+    while i + 11 <= len(bits):
+        f = bits[i:i + 11]
+        assert f[0] == 0 and f[10] == 1, f"bad Qi byte framing {f}"
+        assert sum(f[1:10]) % 2 == 1, "bad Qi parity"
+        out.append(sum(f[1 + j] << j for j in range(8)))
+        i += 11
+    chk = 0
+    for b in out[:-1]:
+        chk ^= b
+    assert chk == out[-1], "bad Qi checksum"
+    return out[0], out[1:-1]
+
+
+SPDIF_FLAGS = {"B": [0, 0, 1, 1, 1, 0, 0], "M": [0, 0, 1, 0, 0, 1, 1], "W": [0, 0, 1, 0, 1, 1, 0]}
+SPDIF_PRE = {"B": [1, 1, 1, 0, 1, 0, 0, 0], "M": [1, 1, 1, 0, 0, 0, 1, 0],
+             "W": [1, 1, 1, 0, 0, 1, 0, 0]}          # cells after a 0 cell
+
+
+def spdif_subframe_bits(pre, sample, v=0, u=0, c=0, aux=0):
+    """35 TX bits for spdif_tx.asm: preamble flags, then slots 4-31 (aux, 20-bit audio
+    LSB first, V, U, C, P with even parity over slots 4-31)."""
+    slots = [(aux >> i) & 1 for i in range(4)] + [(sample >> i) & 1 for i in range(20)]
+    slots += [v, u, c]
+    slots.append(sum(slots) & 1)
+    return SPDIF_FLAGS[pre] + slots
+
+
+def spdif_stream(frames, start_block=True):
+    """TX words from [(left, right)] 20-bit samples: B for the first frame of a block, then
+    M (left) / W (right)."""
+    bits = []
+    for k, (left, right) in enumerate(frames):
+        bits += spdif_subframe_bits("B" if (k == 0 and start_block) else "M", left)
+        bits += spdif_subframe_bits("W", right)
+    bits += [0] * (-len(bits) % 32)
+    return [sum(bits[j + i] << i for i in range(32)) for j in range(0, len(bits), 32)]
+
+
+def spdif_decode(levels, cell):
+    """Independent S/PDIF receiver: cells sampled at their centres; preambles found by their
+    8-cell patterns (either polarity); then 28 biphase-mark slots with the transition at
+    every bit boundary checked, and even parity. Returns [(preamble, aux, sample, V, U, C)]."""
+    c = bmc_cells(levels, cell)
+    out, k = [], 0
+    pats = {}
+    for name, p in SPDIF_PRE.items():
+        pats[tuple(p)] = name
+        pats[tuple(1 - x for x in p)] = name
+    while k + 64 <= len(c):
+        name = pats.get(tuple(c[k:k + 8]))
+        if name is None or (k > 0 and c[k] == c[k - 1]):
+            k += 1
+            continue
+        slots = []
+        for j in range(28):
+            a, b = c[k + 8 + 2 * j], c[k + 9 + 2 * j]
+            prev = c[k + 7 + 2 * j]
+            assert a != prev, f"no transition at slot {4 + j}"
+            slots.append(1 if a != b else 0)
+        assert sum(slots) % 2 == 0, "bad S/PDIF parity"
+        out.append((name, sum(slots[i] << i for i in range(4)),
+                    sum(slots[4 + i] << i for i in range(20)), slots[24], slots[25], slots[26]))
+        k += 64
+    return out
+
+
+# ---- SD card command line
+def crc7(bits):
+    c = 0
+    for b in bits:
+        fb = ((c >> 6) & 1) ^ b
+        c = (c << 1) & 0x7F
+        if fb:
+            c ^= 0x09
+    return c
+
+
+def sd_cmd_bits(index, arg):
+    head = [0, 1] + [(index >> (5 - i)) & 1 for i in range(6)] + [(arg >> (31 - i)) & 1 for i in range(32)]
+    c = crc7(head)
+    return head + [(c >> (6 - i)) & 1 for i in range(7)] + [1]
+
+
+class SdCard:
+    """SD card command-line model (identification phase): receives commands on CLK rising
+    edges, checks start / transmission / end bits and the CRC-7, and answers CMD8 (R7),
+    CMD55 (R1) and ACMD41 (R3) two clocks later, changing CMD after falling edges."""
+
+    def __init__(self):
+        self.prev, self.rx, self.cmds, self.tx, self.delay = 0, None, [], [], 0
+        self.drive, self.app = None, False
+
+    def step(self, clk, line):
+        if clk and not self.prev and not self.tx:              # rising edge: receive
+            if self.rx is None:
+                if line == 0:
+                    self.rx = [0]
+            else:
+                self.rx.append(line)
+                if len(self.rx) == 48:
+                    self.receive(self.rx)
+                    self.rx = None
+        if not clk and self.prev:                              # falling edge: send
+            if self.tx and self.delay:
+                self.delay -= 1
+            elif self.tx:
+                self.drive = self.tx.pop(0)
+            else:
+                self.drive = None                              # released after the end bit
+        self.prev = clk
+        return self.drive
+
+    def receive(self, b):
+        assert b[0] == 0 and b[1] == 1 and b[47] == 1, "bad command framing"
+        assert crc7(b[:40]) == sum(b[40 + i] << (6 - i) for i in range(7)), "bad command CRC-7"
+        idx = sum(b[2 + i] << (5 - i) for i in range(6))
+        arg = sum(b[8 + i] << (31 - i) for i in range(32))
+        self.cmds.append((idx, arg))
+        resp = None
+        if idx == 8:
+            resp = (8, arg & 0xFFF, True)
+        elif idx == 55:
+            resp, self.app = (55, 0x120, True), True
+        elif idx == 41 and self.app:
+            resp, self.app = (0x3F, 0x80FF8000, False), False
+        if resp:
+            ridx, content, with_crc = resp
+            head = [0, 0] + [(ridx >> (5 - i)) & 1 for i in range(6)] + [(content >> (31 - i)) & 1 for i in range(32)]
+            c = crc7(head) if with_crc else 0x7F
+            self.tx = head + [(c >> (6 - i)) & 1 for i in range(7)] + [1]
+            self.delay = 2
+
+
+# ---- BiSS-C
+def crc6_biss(bits):
+    c = 0
+    for b in bits:
+        fb = ((c >> 5) & 1) ^ b
+        c = (c << 1) & 0x3F
+        if fb:
+            c ^= 0x03
+    return c
+
+
+class BissEncoder:
+    """BiSS-C slave (absolute encoder) model: after the 2nd rising edge of MA it answers
+    with acknowledge (low for `proc` clocks), start 1, CDS 0, the position MSB first, nE,
+    nW and the inverted CRC-6 over position, nE and nW, changing SLO after rising edges;
+    then low for the timeout (`timeout` samples without an MA edge), then high."""
+
+    def __init__(self, position, nbits, n_err=1, n_warn=1, proc=3, timeout=40, corrupt=False):
+        bits = [(position >> (nbits - 1 - i)) & 1 for i in range(nbits)] + [n_err, n_warn]
+        c = (~crc6_biss(bits)) & 0x3F
+        if corrupt:
+            c ^= 0x04
+        self.frame = [0] * proc + [1, 0] + bits + [(c >> (5 - i)) & 1 for i in range(6)]
+        self.slo, self.prev, self.rises, self.k, self.quiet = 1, 1, 0, None, 0
+        self.timeout, self.done = timeout, 0
+
+    def step(self, ma):
+        edge = ma != self.prev
+        self.quiet = 0 if edge else self.quiet + 1
+        if ma and not self.prev:
+            self.rises += 1
+            if self.rises == 2:
+                self.k = 0
+            if self.k is not None:
+                if self.k < len(self.frame):
+                    self.slo = self.frame[self.k]
+                    self.k += 1
+                else:
+                    self.slo = 0                                   # timeout phase
+        if self.k is not None and self.k >= len(self.frame) and self.quiet > self.timeout:
+            self.slo, self.k, self.rises, self.done = 1, None, 0, self.done + 1
+        self.prev = ma
+        return self.slo
+
+
+# ---- HDMI-CEC
+def cec_words(blocks):
+    """TX words for hdmi_cec.asm from a message's bytes: start flag on the first block,
+    byte MSB first, EOM on the last."""
+    out = []
+    for k, b in enumerate(blocks):
+        bits = [1 if k == 0 else 0] + [(b >> (7 - i)) & 1 for i in range(8)]
+        bits.append(1 if k == len(blocks) - 1 else 0)
+        out.append(sum(v << i for i, v in enumerate(bits)))
+    return out
+
+
+class CecFollower:
+    """HDMI-CEC follower model: decodes the bus from low-pulse lengths (start 3.5-3.9 ms,
+    0 = 1.3-1.7 ms, 1 = 0.4-0.8 ms) and the 2.4 ms bit period (2.05-2.75 ms), and
+    acknowledges blocks of messages addressed to it by holding the line low to 1.5 ms in
+    the ACK slot. us: microseconds per sample."""
+
+    def __init__(self, addr, us):
+        self.addr, self.us, self.t = addr, us, 0
+        self.prev, self.fall, self.last_fall = 1, None, None
+        self.bits, self.msg, self.messages, self.hold_until, self.mine = [], [], [], -1, False
+
+    def drive_low(self):
+        return self.t < self.hold_until
+
+    def step(self, line):
+        self.t += 1
+        if not line and self.prev:                                   # falling edge
+            if self.last_fall is not None and self.bits:
+                period = (self.t - self.last_fall) * self.us
+                assert 2050 <= period <= 2750, f"bit period {period} us"
+            self.fall = self.last_fall = self.t
+            if len(self.bits) == 9:                                  # ACK slot starts
+                if not self.msg:                                     # header: for me?
+                    hdr = sum(self.bits[i] << (7 - i) for i in range(8))
+                    self.mine = (hdr & 0xF) == self.addr
+                if self.mine:
+                    self.hold_until = self.t + round(1500 / self.us)
+        if line and not self.prev and self.fall is not None:         # rising edge
+            low = (self.t - self.fall) * self.us
+            if 3500 <= low <= 3900:
+                self.bits, self.msg = [], []
+            elif len(self.bits) == 9:                                # end of the ACK slot
+                b = sum(self.bits[i] << (7 - i) for i in range(8))
+                self.msg.append(b)
+                if self.bits[8]:
+                    self.messages.append(self.msg)
+                self.bits = []
+            elif 400 <= low <= 800:
+                self.bits.append(1)
+            elif 1300 <= low <= 1700:
+                self.bits.append(0)
+            else:
+                raise AssertionError(f"bad CEC low time {low} us")
+        self.prev = line

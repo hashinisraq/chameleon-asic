@@ -316,6 +316,33 @@ checks them with independent decoders, `verif/test_core.py` runs both in RTL loc
   streamed. It would need a larger TX buffer (planned phase 3, a FIFO in spare SRAM
   words), not a different program.
 
+## 9c. Protocol batch 2 (Chameleon only)
+
+Thirteen more protocols, programs only (no RTL change). `model/test_more_protocols.py`
+checks each against an independent decoder or device model in `model/protocols.py`; the
+device models check timing too (pulse widths, execution times, CRCs). MIL-STD-1553, S/PDIF
+and the SD card command line also run together in RTL lockstep
+(`verif/test_core.py::test_batch2_protocols_lockstep`).
+
+| Program | Protocol | What it shows |
+|---|---|---|
+| `arinc429_tx.asm` (7 instructions) | ARINC 429, 12.5 / 100 kbit/s | one FIFO word = one 32-bit ARINC word; bipolar RZ through the line coder's NRZ with LC_DIFF |
+| `mil1553_tx.asm` (21) | MIL-STD-1553, 1 Mbit/s | Manchester II from the line coder (polarity by LC_DIFF), command / data syncs, words back to back with no gap: the next header is read inside the last half bit |
+| `sent_tx.asm` (28) | SENT (SAE J2716) | CRC-4 from the CRC unit (seed 5 times x^4 as CRC_INIT gives the standard's table result), pulse lengths 12 + value ticks, pause pulse absorbs host delays |
+| `dcc_tx.asm` (15) | DCC (NMRA) | 60 / 100 us halves on an H-bridge, idle preamble when the host has nothing to send |
+| `ir_tx.asm` (existing) | Sony SIRC, Philips RC-6 | host data only: mark / space words |
+| `pdm_mic.asm` (2) | PDM microphones | clock and 32 one-bit samples per RX word |
+| `hd44780.asm` (14) | HD44780 LCD, 4-bit bus | E pulses, data hold after E falls (found by the LCD model), 40 us / 1.6 ms execution waits |
+| `qi_tx.asm` (11) | Qi (WPC), 2 kbit/s | differential bi-phase (biphase mark) with the level kept in ISR |
+| `spdif_tx.asm` (50) | S/PDIF / AES3 framing | biphase mark, B / M / W preambles as per-cell transition flags, parity; 49.152 MHz gives exact 48 kHz |
+| `sd_cmd.asm` (82) | SD card command line | command CRC-7 from the CRC unit; the response is read and its CRC-7 recomputed by replaying the received bits through the CRC unit (CRC_SNOOP_IN is one setting for both directions) |
+| `biss_c.asm` (29) | BiSS-C encoders | acknowledge and start detection, position up to 32 bits, CRC-6 absorbed while receiving (CRC_SNOOP_IN) |
+| `hdmi_cec.asm` (23) | HDMI-CEC | open drain through the output enable, start bit, EOM, ACK slot read at 1.05 ms |
+
+Limits: one initiator on the CEC bus (no arbitration); SD responses of 48 bits (R1, R3,
+R6, R7; not R2); S/PDIF channel status bits are sent as 0; the host keeps the S/PDIF TX
+stream fed (3.4 Mbit/s at 48 kHz, within the link).
+
 ## 10. Host driver
 
 `host/chameleon.py` (MicroPython compatible): frames and bursts as in section 5,
@@ -328,6 +355,8 @@ only words that were there when the word started, address auto-increment).
   register); `read_all()` reads every waiting RX word in one burst; `debug_all()` reads
   all 8 debug registers in one burst.
 - `host/drivers.py`: UART TX / RX, SPI controller (modes 0-3), I2C controller, on the v1
-  programs with the v1 word format; USB full speed TX and CRC-32 framed TX (section 9b).
+  programs with the v1 word format; USB full speed TX and CRC-32 framed TX (section 9b);
+  ARINC 429, MIL-STD-1553, SENT, DCC, S/PDIF, Qi, SD command line, BiSS-C, HDMI-CEC,
+  HD44780 and PDM microphone (section 9c).
 - Checked on the model (`host/test_host.py`) and on the RTL: `test/test.py` replays the
   driver's frames byte by byte on the SPI pins and decodes the replies with the driver.

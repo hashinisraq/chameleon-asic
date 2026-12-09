@@ -197,6 +197,54 @@ def test_usb_fs_and_crc32_frame_drivers():
     assert frames == [list(b"Chameleon!") + list(zlib.crc32(b"Chameleon!").to_bytes(4, "little"))], frames
 
 
+def test_batch2_packers_match_model():
+    """The drivers' word builders (MicroPython code) agree with model/protocols.py."""
+    import drivers as D
+    import protocols as M
+    for args in ((0o203, 0, 0x2ABCD, 3), (0o377, 3, 0x7FFFF, 0)):
+        assert D.arinc429_word(*args) == M.arinc429_word(*args)
+    msg = [("C", 0x2862), ("D", 0xBEEF)]
+    assert D.mil1553_stream(msg) == M.mil1553_stream(msg)
+    for pre in "BMW":
+        assert D.spdif_subframe_bits(pre, 0x12345) == M.spdif_subframe_bits(pre, 0x12345)
+
+
+def test_batch2_drivers_on_model():
+    """SD card command line, BiSS-C read and HD44780 text through the SPI frame protocol,
+    against the reference devices."""
+    from drivers import SdCommand, BissC, Hd44780Lcd
+    import protocols as M
+    card, enc, lcd = M.SdCard(), M.BissEncoder(0x3A5A5, 18), M.Hd44780(ns_per_sample=20)
+    st = {"cmd": 1, "slo": 1}
+
+    def device(chip):
+        uo, uio_out, uio_oe = chip.outputs()
+        d = card.step((uo >> 0) & 1, st["cmd"])
+        st["cmd"] = (uio_out & 1) if uio_oe & 1 else (1 if d is None else d)
+        st["slo"] = enc.step((uo >> 1) & 1)
+        lcd.step((uo >> 5) & 1, (uo >> 4) & 1, uo & 0xF)
+        return st["slo"], st["cmd"]
+
+    emu = Chameleon(SimTransport(device=device))
+    sd = SdCommand(emu, 0, clk="uo0", cmd="uio0", clk_hz=3000000)
+    biss = BissC(emu, 1, ma="uo1", slo="ui3", ma_hz=3000000)
+    assert sd.command(0, 0, response=False) is None
+    assert sd.command(8, 0x1AA) == (8, 0x1AA, True)
+    assert sd.command(55, 0) == (55, 0x120, True)
+    assert biss.read(18) == (0x3A5A5, 1, 1, True)
+    assert card.cmds == [(0, 0), (8, 0x1AA), (55, 0)]
+    emu.stop(0)
+    emu.stop(1)
+    lcd_drv = Hd44780Lcd(emu, 2, d4="uo0", e="uo5")      # takes over uo0-uo5
+    lcd_drv.init()
+    lcd_drv.write("Chameleon")
+    lcd_drv.goto(1, 2)
+    lcd_drv.write("BiSS ok")
+    emu.wait(200000)
+    assert lcd.text(0).rstrip() == "Chameleon" and lcd.text(1).rstrip() == "  BiSS ok", \
+        (lcd.text(0), lcd.text(1))
+
+
 if __name__ == "__main__":
     fails = 0
     for name, fn in list(globals().items()):
