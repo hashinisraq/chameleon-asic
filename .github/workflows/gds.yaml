@@ -15,7 +15,8 @@ jobs:
       - name: Build GDS
         uses: TinyTapeout/tt-gds-action@ttihp27a
         with:
-          pdk: ihp-sg13cmos5l # or ihp-sg13g2
+          pdk: ihp-sg13cmos5l
+          librelane-version: 3.1.0.dev4
 
   precheck:
     needs: gds
