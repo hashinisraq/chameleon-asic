@@ -24,8 +24,8 @@
   "PL_RESIZER_HOLD_SLACK_MARGIN": 0.05,
   "//": "Timing repair (run 11: one path at -0.51 ns, a synchronizer net across the chip):",
   "//": "setup repair aims 0.3 ns past zero, and repeats after global routing.",
-  "PL_RESIZER_SETUP_SLACK_MARGIN": 0.3,
-  "GRT_RESIZER_SETUP_SLACK_MARGIN": 0.2,
+  "PL_RESIZER_SETUP_SLACK_MARGIN": 0.6,
+  "GRT_RESIZER_SETUP_SLACK_MARGIN": 0.4,
   "RUN_POST_GRT_RESIZER_TIMING": true,
   "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.05,
 
